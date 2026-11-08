@@ -14,7 +14,7 @@ More findings can appear: `effect_lost` (a baseline idempotency key was never is
 
 `conform(..., max_crashes=2)` also crashes each resume after each of its own effects, then resumes a third time with no crash, and checks that final run like any other. This catches recovery code that is safe after one crash but not after a crash during recovery. It costs O(N²) scenarios for N effects, so it is off by default (`max_crashes=1`).
 
-Real agent frameworks hit exactly these failures: streamed state vanishes on cancel, a payment succeeds but the client times out, the resumed run re-issues the payment. `crashresume` makes that testable without a framework — the subject is any object with a `step(input)` method.
+Real agent frameworks hit exactly these failures: streamed state vanishes on cancel, a payment succeeds but the client times out, the resumed run re-issues the payment. `crashresume` makes that testable without a framework — the subject is any object with a `step(input)` method. `step` and `state()` may be `async def`: each run then drives all inputs through one `asyncio.run` call. `ctx.effect` itself stays synchronous.
 
 ## Install
 

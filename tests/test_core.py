@@ -407,3 +407,29 @@ def test_resume_crashed_when_third_run_raises():
 
     report = conform(lambda ctx: Agent(ctx, stores.get(ctx)), ["a", "b"], max_crashes=2)
     assert any(f.kind == "resume_crashed" and "corrupt checkpoint" in f.detail for f in report.findings), str(report)
+
+
+class AsyncGoodAgent(GoodAgent):
+    async def step(self, item):
+        GoodAgent.step(self, item)
+
+    async def state(self):
+        return GoodAgent.state(self)
+
+
+class AsyncReplayAgent(ReplayAgent):
+    async def step(self, item):
+        ReplayAgent.step(self, item)
+
+
+def test_async_good_agent_passes():
+    stores = Stores()
+    report = conform(lambda ctx: AsyncGoodAgent(ctx, stores.get(ctx)), ["a", "b", "c"])
+    assert report.passed, str(report)
+    assert report.crash_points == 6
+
+
+def test_async_replay_agent_flagged():
+    stores = Stores()
+    report = conform(lambda ctx: AsyncReplayAgent(ctx, stores.get(ctx)), ["a", "b"])
+    assert any(f.kind == "effect_replayed" for f in report.findings), str(report)

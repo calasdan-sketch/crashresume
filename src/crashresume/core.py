@@ -15,6 +15,8 @@ the factory is called again to model a fresh process.
 """
 from __future__ import annotations
 
+import asyncio
+import inspect
 import itertools
 from collections import Counter
 from dataclasses import dataclass, field
@@ -153,13 +155,22 @@ def _snapshot(agent: Any) -> Any:
     comparison) when it has none. Opt-in by design: comparing raw attributes
     flags identity-compared objects (DB handles, stores) as divergence."""
     state = getattr(agent, "state", None)
-    if callable(state):
-        return state()
-    return None
+    if not callable(state):
+        return None
+    result = state()
+    if inspect.iscoroutine(result):
+        return asyncio.run(result)
+    return result
 
 
 def _run(factory: Callable[[Context], Any], inputs: Sequence[Any], ctx: Context) -> Any:
     agent = factory(ctx)
+    if inspect.iscoroutinefunction(agent.step):
+        async def steps() -> None:
+            for item in inputs:
+                await agent.step(item)
+        asyncio.run(steps())  # one event loop per run; InjectedCrash propagates
+        return agent
     for item in inputs:
         agent.step(item)
     return agent
