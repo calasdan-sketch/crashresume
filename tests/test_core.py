@@ -274,3 +274,34 @@ def test_no_state_method_means_no_state_comparison():
 
     report = conform(lambda ctx: Agent(ctx, stores.get(ctx)), ["a", "b"])
     assert report.passed, str(report)
+
+
+class CatchAllAgent(GoodAgent):
+    """Wraps the tool call in ``except Exception`` as real agents do."""
+
+    def step(self, item):
+        try:
+            super().step(item)
+        except Exception:
+            pass
+
+
+def test_except_exception_cannot_swallow_injected_crash():
+    stores = Stores()
+    report = conform(lambda ctx: CatchAllAgent(ctx, stores.get(ctx)), ["a", "b"])
+    assert report.passed, str(report)
+    assert issubclass(InjectedCrash, BaseException) and not issubclass(InjectedCrash, Exception)
+
+
+def test_except_baseexception_reports_crash_swallowed():
+    stores = Stores()
+
+    class Swallower(GoodAgent):
+        def step(self, item):
+            try:
+                super().step(item)
+            except BaseException:
+                pass
+
+    report = conform(lambda ctx: Swallower(ctx, stores.get(ctx)), ["a", "b"])
+    assert any(f.kind == "crash_swallowed" for f in report.findings), str(report)

@@ -90,6 +90,7 @@ crashresume --selftest   # runs a conforming agent plus two broken ones and veri
 
 ## Notes
 
+- `InjectedCrash` derives from `BaseException` (like `KeyboardInterrupt`), so an `except Exception:` around a tool call cannot swallow it. A subject that catches it anyway (`except BaseException:`) and finishes its run gets a `crash_swallowed` finding: that crash scenario was not exercised.
 - Subjects that record no effects through `ctx` pass trivially — route real side effects through `ctx.effect` or the harness cannot observe them.
 - `state_lost` vs `resume_diverged`: an empty state after restart is "lost"; a non-empty but different final state is "diverged". Expose a `state()` method to opt into state comparison; without one, only effects are checked.
 - Persistence-agnostic: the subject owns persistence (SQLite, Redis, files, framework checkpoints); the harness only sees `ctx.effect` calls and `state()`. No specific backend is tested here.

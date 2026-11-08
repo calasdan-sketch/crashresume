@@ -20,8 +20,11 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, List, Optional, Sequence
 
 
-class InjectedCrash(RuntimeError):
-    """Raised inside the subject to simulate a process death at a side effect."""
+class InjectedCrash(BaseException):
+    """Raised inside the subject to simulate a process death at a side effect.
+
+    A BaseException (like KeyboardInterrupt) so a subject's ``except Exception``
+    around a tool call cannot swallow it."""
 
 
 @dataclass(frozen=True)
@@ -66,6 +69,7 @@ class Context:
         self._log = log
         self._crash_at = crash_at
         self._count = 0
+        self.crash_fired = False
 
     def effect(self, kind: str, payload: Any = None, key: Optional[str] = None) -> Effect:
         """Record a side effect. The crash is injected right after this call,
@@ -73,13 +77,14 @@ class Context:
         e = self._log.record(kind, payload, key)
         self._count += 1
         if self._crash_at is not None and self._count >= self._crash_at:
+            self.crash_fired = True
             raise InjectedCrash(f"crash injected after effect #{self._count} ({kind})")
         return e
 
 
 @dataclass(frozen=True)
 class Finding:
-    kind: str          # state_lost | effect_replayed | effect_lost | resume_diverged | resume_crashed
+    kind: str          # state_lost | effect_replayed | effect_lost | resume_diverged | resume_crashed | crash_swallowed
     crash_after: int   # which effect boundary the crash was injected at
     detail: str
 
@@ -134,9 +139,8 @@ def _snapshot(agent: Any) -> Any:
     return None
 
 
-def _run(factory: Callable[[Context], Any], inputs: Sequence[Any], log: EffectLog,
-         run_id: str, crash_at: Optional[int] = None) -> Any:
-    agent = factory(Context(run_id, log, crash_at=crash_at))
+def _run(factory: Callable[[Context], Any], inputs: Sequence[Any], ctx: Context) -> Any:
+    agent = factory(ctx)
     for item in inputs:
         agent.step(item)
     return agent
@@ -157,7 +161,7 @@ def conform(
     inputs = list(inputs)
 
     baseline_log = EffectLog()
-    baseline_agent = _run(factory, inputs, baseline_log, run_id)
+    baseline_agent = _run(factory, inputs, Context(run_id, baseline_log))
     base_state = _snapshot(baseline_agent)
     base_effects = baseline_log.effects
     base_keys = [e.key for e in base_effects if e.key]
@@ -171,10 +175,17 @@ def conform(
     for k in range(1, len(base_effects) + 1):
         run_id_k = f"{run_id}-{next(counter)}"
         log = EffectLog()
+        ctx = Context(run_id_k, log, crash_at=k)
         try:
-            _run(factory, inputs, log, run_id_k, crash_at=k)
+            _run(factory, inputs, ctx)
         except InjectedCrash:
             pass  # expected
+        else:
+            if ctx.crash_fired:
+                report.findings.append(
+                    Finding("crash_swallowed", k, "subject caught InjectedCrash; crash scenario not exercised")
+                )
+                continue
 
         # restart: fresh process model, same durable log
         try:
