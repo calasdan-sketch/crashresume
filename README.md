@@ -8,6 +8,8 @@
 | `effect_replayed` | the same idempotency key fired twice (e.g. a double charge) |
 | `resume_diverged` | the resumed run finished in a different state than the baseline |
 
+Two more findings can appear: `effect_lost` (a baseline idempotency key was never issued after resume) and `resume_crashed` (the resume run itself raised `InjectedCrash`).
+
 Real agent frameworks hit exactly these failures: streamed state vanishes on cancel, a payment succeeds but the client times out, the resumed run re-issues the payment. `crashresume` makes that testable without a framework — the subject is any object with a `step(input)` method.
 
 ## Install
@@ -38,12 +40,22 @@ class MyAgent:
         self.done = set(store.load("done"))
 
     def step(self, job):
-        if job in self.done:
-            return                       # resume-safe: skip what already committed
-        self.ctx.effect("charge", job, key=f"charge:{job}")
+        key = f"charge:{job}"
+        # resume-safe: skip what was checkpointed OR already committed
+        # (the crash lands after the effect, before the checkpoint)
+        if job in self.done or key in self.ctx.effects.keys():
+            self.done.add(job)
+            self.store.save("done", self.done)
+            return
+        self.ctx.effect("charge", job, key=key)
         self.done.add(job)
         self.store.save("done", self.done)
+
+    def state(self):                     # opt-in state comparison
+        return sorted(self.done)
 ```
+
+Checking only `self.done` is not enough: a crash between the effect and the checkpoint makes the resume re-fire the charge, which the harness reports as `effect_replayed`.
 
 The harness runs a baseline, then re-runs crashing right after each recorded effect (side effect committed, process dead before checkpoint — the nastiest real-world case), restarts via your factory, and compares state and effect logs.
 
@@ -79,8 +91,8 @@ crashresume --selftest   # runs a conforming agent plus two broken ones and veri
 ## Notes
 
 - Subjects that record no effects through `ctx` pass trivially — route real side effects through `ctx.effect` or the harness cannot observe them.
-- `state_lost` vs `resume_diverged`: an empty state after restart is "lost"; a non-empty but different final state is "diverged". Expose a `state()` method to opt into state comparison.
-- Works with any persistence: SQLite, Redis, files, LangGraph checkpoints.
+- `state_lost` vs `resume_diverged`: an empty state after restart is "lost"; a non-empty but different final state is "diverged". Expose a `state()` method to opt into state comparison; without one, only effects are checked.
+- Persistence-agnostic: the subject owns persistence (SQLite, Redis, files, framework checkpoints); the harness only sees `ctx.effect` calls and `state()`. No specific backend is tested here.
 
 ## License
 

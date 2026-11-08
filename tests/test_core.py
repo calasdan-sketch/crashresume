@@ -256,3 +256,21 @@ def test_scenarios_are_isolated():
     for rid, done in starts:
         first_seen.setdefault(rid, done)
     assert all(done == [] for done in first_seen.values())
+
+
+def test_no_state_method_means_no_state_comparison():
+    # A subject holding an identity-compared handle (a store) and no state()
+    # must not be flagged as diverged just because the handle differs.
+    stores = Stores()
+
+    class Agent:
+        def __init__(self, ctx, store):
+            self.ctx, self.store = ctx, store
+
+        def step(self, item):
+            key = f"e:{item}"
+            if key not in self.ctx.effects.keys():
+                self.ctx.effect("e", item, key=key)
+
+    report = conform(lambda ctx: Agent(ctx, stores.get(ctx)), ["a", "b"])
+    assert report.passed, str(report)

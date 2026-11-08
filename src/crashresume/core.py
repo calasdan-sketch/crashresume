@@ -125,12 +125,12 @@ def _is_empty(value: Any) -> bool:
 
 
 def _snapshot(agent: Any) -> Any:
-    """Best-effort observable state of a subject."""
+    """Observable state of a subject: its ``state()`` result, or None (no state
+    comparison) when it has none. Opt-in by design: comparing raw attributes
+    flags identity-compared objects (DB handles, stores) as divergence."""
     state = getattr(agent, "state", None)
     if callable(state):
         return state()
-    if hasattr(agent, "__dict__"):
-        return {k: v for k, v in vars(agent).items() if not k.startswith("_") and k != "ctx"}
     return None
 
 
