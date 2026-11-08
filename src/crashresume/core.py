@@ -59,24 +59,31 @@ class Context:
     """Handed to the factory on every (re)start; subjects record effects via it.
 
     ``run_id`` is the scenario namespace: the baseline run uses ``"run"``;
-    crash point *k* and its resume share ``"run-<k>"``. State that must survive
+    crash scenario *i* and its resume share ``"run-<i>"``. State that must survive
     a restart but must NOT leak from one scenario into the next should be keyed
     by ``ctx.run_id`` (e.g. an in-memory ``stores.setdefault(ctx.run_id, ...)``).
     """
 
-    def __init__(self, run_id: str, log: EffectLog, crash_at: Optional[int] = None) -> None:
+    def __init__(self, run_id: str, log: EffectLog, crash_at: Optional[int] = None,
+                 crash_before: bool = False) -> None:
         self.run_id = run_id
         self.effects = log
         self._log = log
         self._crash_at = crash_at
+        self._crash_before = crash_before
         self._count = 0
         self.crash_fired = False
 
     def effect(self, kind: str, payload: Any = None, key: Optional[str] = None) -> Effect:
-        """Record a side effect. The crash is injected right after this call,
-        modelling: side effect committed, process died before the checkpoint."""
-        e = self._log.record(kind, payload, key)
+        """Record a side effect. By default the crash is injected right after
+        this call, modelling: side effect committed, process died before the
+        checkpoint. With ``crash_before`` it is injected before the effect is
+        recorded: process died before the effect committed."""
         self._count += 1
+        if self._crash_before and self._crash_at is not None and self._count >= self._crash_at:
+            self.crash_fired = True
+            raise InjectedCrash(f"crash injected before effect #{self._count} ({kind})")
+        e = self._log.record(kind, payload, key)
         if self._crash_at is not None and self._count >= self._crash_at:
             self.crash_fired = True
             raise InjectedCrash(f"crash injected after effect #{self._count} ({kind})")
@@ -88,6 +95,7 @@ class Finding:
     kind: str          # state_lost | effect_replayed | effect_lost | resume_diverged | resume_crashed | crash_swallowed
     crash_after: int   # which effect boundary the crash was injected at
     detail: str
+    crash_point: str = ""  # "after #k" or "before #k"
 
 
 @dataclass
@@ -116,7 +124,7 @@ class ConformanceReport:
         if not self.findings:
             return head + " — PASS" + note
         body = "\n".join(
-            f"  [{f.kind}] crash after effect #{f.crash_after}: {f.detail}"
+            f"  [{f.kind}] crash {(f.crash_point or 'after').split()[0]} effect #{f.crash_after}: {f.detail}"
             for f in self.findings
         )
         return head + "\n" + body + note
@@ -157,13 +165,65 @@ def _run(factory: Callable[[Context], Any], inputs: Sequence[Any], ctx: Context)
     return agent
 
 
+def _compare(findings: List[Finding], k: int, point: str, log: EffectLog, final_state: Any,
+             base_keys: List[str], base_unkeyed: Counter, base_state: Any) -> None:
+    """Check one resumed scenario against the baseline, appending to ``findings``."""
+    def add(kind: str, detail: str) -> None:
+        findings.append(Finding(kind, k, detail, point))
+
+    final_effects = log.effects
+    final_keys = [e.key for e in final_effects if e.key]
+
+    # 1. duplicate idempotency keys in the final log
+    seen: set = set()
+    for key in final_keys:
+        if key in seen:
+            add("effect_replayed", f"key {key!r} issued more than once")
+        seen.add(key)
+
+    # 2. keyed effects the baseline never issued (beyond one occurrence)
+    extra = [key for key in final_keys if final_keys.count(key) > base_keys.count(key)]
+    for key in sorted(set(extra)):
+        if not any(f.kind == "effect_replayed" and key in f.detail for f in findings):
+            add("effect_replayed", f"key {key!r} appears more often than in baseline")
+
+    # 2b. unkeyed effects, matched by (kind, repr(payload)) counts
+    final_unkeyed = _unkeyed(final_effects)
+    for kind, payload in sorted(final_unkeyed):
+        if final_unkeyed[(kind, payload)] > base_unkeyed[(kind, payload)]:
+            add("effect_replayed", f"{kind} {payload} issued more often than in baseline"
+                " (unkeyed, matched by kind+payload)")
+
+    # 3. keyed effects that vanished
+    for key in sorted(set(base_keys) - set(final_keys)):
+        add("effect_lost", f"key {key!r} never re-issued after resume")
+
+    # 4. state invariants (only when the subject exposes comparable state).
+    #    A subject that reconciles against the committed effect log may start
+    #    from an empty checkpoint and still converge — that is fine. We flag
+    #    state only when the loss survives the whole resume: final state is
+    #    empty while the baseline had state (state_lost), or non-empty but
+    #    different (resume_diverged).
+    if base_state is not None and final_state is not None:
+        if _is_empty(final_state) and not _is_empty(base_state):
+            add("state_lost", f"final state {final_state!r} is empty but baseline state was {base_state!r}")
+        elif final_state != base_state:
+            add("resume_diverged", f"final state {final_state!r} != baseline {base_state!r}")
+
+
 def conform(
     factory: Callable[[Context], Any],
     inputs: Iterable[Any],
     run_id: str = "run",
+    crash_before: bool = True,
 ) -> ConformanceReport:
     """Run ``factory(ctx) -> subject`` to completion, then re-run it crashing at
     every effect boundary and compare against the baseline.
+
+    For N baseline effects there are N crash-after scenarios (effect committed,
+    process died before the checkpoint) and, with ``crash_before=True``, N more
+    crash-before scenarios (process died before the effect committed; the
+    resume must still issue it exactly once).
 
     Each crash point is an independent scenario: the factory is called again
     from scratch (baseline state included). Key per-scenario durable state by
@@ -178,87 +238,34 @@ def conform(
     base_keys = [e.key for e in base_effects if e.key]
     base_unkeyed = _unkeyed(base_effects)
 
-    report = ConformanceReport(
-        crash_points=len(base_effects), unkeyed_effects=sum(base_unkeyed.values())
-    )
-    if not base_effects:
-        # Nothing to crash against: subject records no side effects through ctx.
-        return report
+    n = len(base_effects)
+    points = [(k, False) for k in range(1, n + 1)]
+    if crash_before:
+        points += [(k, True) for k in range(1, n + 1)]
+    report = ConformanceReport(crash_points=len(points), unkeyed_effects=sum(base_unkeyed.values()))
 
-    counter = itertools.count(1)
-    for k in range(1, len(base_effects) + 1):
-        run_id_k = f"{run_id}-{next(counter)}"
+    for i, (k, before) in enumerate(points, start=1):
+        run_id_k = f"{run_id}-{i}"
+        point = f"{'before' if before else 'after'} #{k}"
+
         log = EffectLog()
-        ctx = Context(run_id_k, log, crash_at=k)
+        ctx = Context(run_id_k, log, crash_at=k, crash_before=before)
         try:
             _run(factory, inputs, ctx)
         except InjectedCrash:
             pass  # expected
         else:
             if ctx.crash_fired:
-                report.findings.append(
-                    Finding("crash_swallowed", k, "subject caught InjectedCrash; crash scenario not exercised")
-                )
+                report.findings.append(Finding(
+                    "crash_swallowed", k, "subject caught InjectedCrash; crash scenario not exercised", point))
                 continue
 
         # restart: fresh process model, same durable log
         try:
-            agent = factory(Context(run_id_k, log))
-            for item in inputs:
-                agent.step(item)
-            final_state = _snapshot(agent)
+            agent = _run(factory, inputs, Context(run_id_k, log))
         except InjectedCrash:
-            report.findings.append(Finding("resume_crashed", k, "resume run raised InjectedCrash again"))
+            report.findings.append(Finding("resume_crashed", k, "resume run raised InjectedCrash again", point))
             continue
-
-        final_effects = log.effects
-        final_keys = [e.key for e in final_effects if e.key]
-
-        # 1. duplicate idempotency keys in the final log
-        seen: set = set()
-        for key in final_keys:
-            if key in seen:
-                report.findings.append(Finding("effect_replayed", k, f"key {key!r} issued more than once"))
-            seen.add(key)
-
-        # 2. keyed effects the baseline never issued (beyond one occurrence)
-        extra = [key for key in final_keys if final_keys.count(key) > base_keys.count(key)]
-        for key in sorted(set(extra)):
-            if not any(f.kind == "effect_replayed" and key in f.detail for f in report.findings):
-                report.findings.append(Finding("effect_replayed", k, f"key {key!r} appears more often than in baseline"))
-
-        # 2b. unkeyed effects, matched by (kind, repr(payload)) counts
-        final_unkeyed = _unkeyed(final_effects)
-        for kind, payload in sorted(final_unkeyed):
-            if final_unkeyed[(kind, payload)] > base_unkeyed[(kind, payload)]:
-                report.findings.append(Finding(
-                    "effect_replayed", k,
-                    f"{kind} {payload} issued more often than in baseline"
-                    " (unkeyed, matched by kind+payload)",
-                ))
-
-        # 3. keyed effects that vanished
-        for key in sorted(set(base_keys) - set(final_keys)):
-            report.findings.append(Finding("effect_lost", k, f"key {key!r} never re-issued after resume"))
-
-        # 4. state invariants (only when the subject exposes comparable state).
-        #    A subject that reconciles against the committed effect log may start
-        #    from an empty checkpoint and still converge — that is fine. We flag
-        #    state only when the loss survives the whole resume: final state is
-        #    empty while the baseline had state (state_lost), or non-empty but
-        #    different (resume_diverged).
-        if base_state is not None and final_state is not None:
-            if _is_empty(final_state) and not _is_empty(base_state):
-                report.findings.append(
-                    Finding("state_lost", k, f"final state {final_state!r} is empty but baseline state was {base_state!r}")
-                )
-            elif final_state != base_state:
-                report.findings.append(
-                    Finding(
-                        "resume_diverged",
-                        k,
-                        f"final state {final_state!r} != baseline {base_state!r}",
-                    )
-                )
+        _compare(report.findings, k, point, log, _snapshot(agent), base_keys, base_unkeyed, base_state)
 
     return report

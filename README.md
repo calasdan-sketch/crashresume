@@ -57,11 +57,11 @@ class MyAgent:
 
 Checking only `self.done` is not enough: a crash between the effect and the checkpoint makes the resume re-fire the charge, which the harness reports as `effect_replayed`.
 
-The harness runs a baseline, then re-runs crashing right after each recorded effect (side effect committed, process dead before checkpoint — the nastiest real-world case), restarts via your factory, and compares state and effect logs.
+The harness runs a baseline, then re-runs crashing right after each recorded effect (side effect committed, process dead before checkpoint — the nastiest real-world case), restarts via your factory, and compares state and effect logs. By default (`crash_before=True`) it also re-runs crashing right *before* each effect is recorded (process died before the effect committed); the resume must then still issue every baseline key exactly once, or you get `effect_lost`. So N recorded effects give 2N crash points; pass `crash_before=False` for the after-effect crashes only. Each finding names its crash point (`crash before effect #2`, `crash after effect #1`).
 
 ### Per-scenario state (important)
 
-Each crash point is an **independent scenario** — your factory is called from scratch each time. Durable state that must survive a restart but must not leak between scenarios should be keyed by `ctx.run_id` (the baseline uses `"run"`; crash point *k* and its resume share `"run-<k>"`):
+Each crash point is an **independent scenario** — your factory is called from scratch each time. Durable state that must survive a restart but must not leak between scenarios should be keyed by `ctx.run_id` (the baseline uses `"run"`; crash scenario *i* and its resume share `"run-<i>"`):
 
 ```python
 stores = {}

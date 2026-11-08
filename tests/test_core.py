@@ -89,7 +89,7 @@ def test_good_agent_passes():
     report = conform(lambda ctx: GoodAgent(ctx, stores.get(ctx)), ["a", "b", "c"])
     assert isinstance(report, ConformanceReport)
     assert report.passed, str(report)
-    assert report.crash_points == 3
+    assert report.crash_points == 6  # 3 after-effect + 3 before-effect crashes
 
 
 def test_lazy_agent_flagged_as_replay():
@@ -327,3 +327,31 @@ def test_except_baseexception_reports_crash_swallowed():
 
     report = conform(lambda ctx: Swallower(ctx, stores.get(ctx)), ["a", "b"])
     assert any(f.kind == "crash_swallowed" for f in report.findings), str(report)
+
+
+class EagerCheckpointAgent:
+    """Marks the job done BEFORE calling the effect: a crash in between loses it."""
+
+    def __init__(self, ctx, store):
+        self.ctx, self.store = ctx, store
+
+    def step(self, item):
+        done = self.store.data.setdefault("done", set())
+        if item in done:
+            return
+        done.add(item)
+        self.ctx.effect("process", item, key=f"process:{item}")
+
+
+def test_crash_before_effect_catches_eager_checkpoint():
+    def factory():
+        stores = Stores()
+        return lambda ctx: EagerCheckpointAgent(ctx, stores.get(ctx))
+
+    after_only = conform(factory(), ["a", "b"], crash_before=False)
+    assert after_only.passed, str(after_only)
+    report = conform(factory(), ["a", "b"])
+    lost = [f for f in report.findings if f.kind == "effect_lost"]
+    assert lost and all(f.crash_point.startswith("before #") for f in lost), str(report)
+    assert report.crash_points == 4
+    assert "crash before effect #" in str(report)
