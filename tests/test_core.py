@@ -163,7 +163,7 @@ def test_state_lost_when_subject_stops_reading_after_lost_checkpoint():
 
     def factory(ctx):
         store = stores.get(ctx)
-        if ctx.run_id != "run":  # simulate: checkpoint lost in the crash
+        if ctx.run_id not in ("run", "run-baseline-2"):  # simulate: checkpoint lost in the crash
             store.data["done"] = []
             store.data["exhausted"] = True
         return Agent(ctx, store)
@@ -191,7 +191,7 @@ def test_resume_diverged_when_final_state_differs():
 
     def factory(ctx):
         store = stores.get(ctx)
-        if ctx.run_id != "run":
+        if ctx.run_id not in ("run", "run-baseline-2"):
             store.data["done"] = ["ghost"]  # corrupted but non-empty checkpoint
         return Agent(ctx, store)
 
@@ -433,3 +433,54 @@ def test_async_replay_agent_flagged():
     stores = Stores()
     report = conform(lambda ctx: AsyncReplayAgent(ctx, stores.get(ctx)), ["a", "b"])
     assert any(f.kind == "effect_replayed" for f in report.findings), str(report)
+
+
+def test_uuid_keyed_agent_reports_only_nondeterministic_baseline():
+    import uuid
+
+    class Agent:
+        def __init__(self, ctx):
+            self.ctx = ctx
+
+        def step(self, item):
+            self.ctx.effect("e", item, key=str(uuid.uuid4()))
+
+    report = conform(lambda ctx: Agent(ctx), ["a", "b"])
+    assert [f.kind for f in report.findings] == ["nondeterministic_baseline"], str(report)
+    assert "crash results would be noise" in report.findings[0].detail
+
+
+def test_nondeterministic_state_is_reported():
+    calls = []
+
+    class Agent:
+        def __init__(self, ctx):
+            self.ctx = ctx
+
+        def step(self, item):
+            calls.append(item)
+
+        def state(self):
+            return len(calls)
+
+    report = conform(lambda ctx: Agent(ctx), ["a"])
+    assert [f.kind for f in report.findings] == ["nondeterministic_baseline"], str(report)
+
+
+def test_prefix_keys_are_reported_separately():
+    # resume re-fires 'ab' and fires a new key 'a': both must be reported,
+    # 'a' must not be hidden by the finding for 'ab' (old substring match)
+    class Agent:
+        def __init__(self, ctx):
+            self.ctx = ctx
+            self.resumed = bool(ctx.effects.keys())
+
+        def step(self, item):
+            self.ctx.effect("e", item, key="ab")
+            if self.resumed:
+                self.ctx.effect("e", item, key="a")
+
+    report = conform(lambda ctx: Agent(ctx), ["x"], crash_before=False)
+    details = [f.detail for f in report.findings]
+    assert any(d.startswith("key 'ab'") for d in details), str(report)
+    assert any(d.startswith("key 'a'") for d in details), str(report)

@@ -187,15 +187,17 @@ def _compare(findings: List[Finding], k: int, point: str, log: EffectLog, final_
 
     # 1. duplicate idempotency keys in the final log
     seen: set = set()
+    reported: set = set()
     for key in final_keys:
         if key in seen:
             add("effect_replayed", f"key {key!r} issued more than once")
+            reported.add(key)
         seen.add(key)
 
     # 2. keyed effects the baseline never issued (beyond one occurrence)
     extra = [key for key in final_keys if final_keys.count(key) > base_keys.count(key)]
     for key in sorted(set(extra)):
-        if not any(f.kind == "effect_replayed" and key in f.detail for f in findings):
+        if key not in reported:
             add("effect_replayed", f"key {key!r} appears more often than in baseline")
 
     # 2b. unkeyed effects, matched by (kind, repr(payload)) counts
@@ -220,6 +222,15 @@ def _compare(findings: List[Finding], k: int, point: str, log: EffectLog, final_
             add("state_lost", f"final state {final_state!r} is empty but baseline state was {base_state!r}")
         elif final_state != base_state:
             add("resume_diverged", f"final state {final_state!r} != baseline {base_state!r}")
+
+
+def _first_difference(keys1: List[str], keys2: List[str], state1: Any, state2: Any) -> str:
+    for i, (a, b) in enumerate(itertools.zip_longest(keys1, keys2), start=1):
+        if a != b:
+            return f"effect key #{i}: {a!r} vs {b!r}"
+    if state1 != state2:
+        return f"state: {state1!r} vs {state2!r}"
+    return ""
 
 
 def conform(
@@ -256,6 +267,18 @@ def conform(
     base_state = _snapshot(baseline_agent)
     base_effects = baseline_log.effects
     base_keys = [e.key for e in base_effects if e.key]
+
+    # determinism guard: a second baseline must match the first, or every
+    # crash comparison below would be noise
+    log2 = EffectLog()
+    state2 = _snapshot(_run(factory, inputs, Context(f"{run_id}-baseline-2", log2)))
+    diff = _first_difference(base_keys, log2.keys(), base_state, state2)
+    if diff:
+        return ConformanceReport(findings=[Finding(
+            "nondeterministic_baseline", 0,
+            f"two baseline runs differ ({diff}); crash results would be noise"
+            " — make keys/state deterministic (seed, fixed clock)",
+        )])
     base_unkeyed = _unkeyed(base_effects)
 
     n = len(base_effects)

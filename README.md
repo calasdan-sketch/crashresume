@@ -65,7 +65,7 @@ The harness runs a baseline, then re-runs crashing right after each recorded eff
 
 ### Per-scenario state (important)
 
-Each crash point is an **independent scenario** — your factory is called from scratch each time. Durable state that must survive a restart but must not leak between scenarios should be keyed by `ctx.run_id` (the baseline uses `"run"`; crash scenario *i* and its resume share `"run-<i>"`):
+Each crash point is an **independent scenario** — your factory is called from scratch each time. Durable state that must survive a restart but must not leak between scenarios should be keyed by `ctx.run_id` (the baseline uses `"run"` and is run a second time as `"run-baseline-2"`; crash scenario *i* and its resume share `"run-<i>"`; with `max_crashes=2`, double-crash scenarios use `"run-<i>-<j>"`):
 
 ```python
 stores = {}
@@ -96,6 +96,7 @@ crashresume --selftest   # runs a conforming agent plus two broken ones and veri
 
 - `InjectedCrash` derives from `BaseException` (like `KeyboardInterrupt`), so an `except Exception:` around a tool call cannot swallow it. A subject that catches it anyway (`except BaseException:`) and finishes its run gets a `crash_swallowed` finding: that crash scenario was not exercised.
 - Effects recorded without a `key` are compared by count of `(kind, repr(payload))`. That is weaker than a key: two legitimately identical effects look the same. The report prints `note: N unkeyed effect(s) compared by kind+payload — give them keys for exact checks` whenever the baseline had any.
+- The baseline runs twice. If the two runs differ in effect keys or `state()` (for example keys built from `uuid4()` or the clock), the report has one finding, `nondeterministic_baseline`, naming the first difference, and no crash scenarios run: their results would be noise.
 - Subjects that record no effects through `ctx` pass trivially — route real side effects through `ctx.effect` or the harness cannot observe them.
 - `state_lost` vs `resume_diverged`: an empty state after restart is "lost"; a non-empty but different final state is "diverged". Expose a `state()` method to opt into state comparison; without one, only effects are checked.
 - Persistence-agnostic: the subject owns persistence (SQLite, Redis, files, framework checkpoints); the harness only sees `ctx.effect` calls and `state()`. No specific backend is tested here.

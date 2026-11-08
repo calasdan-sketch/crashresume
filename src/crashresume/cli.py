@@ -108,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
 
     def make_lost(ctx):
         store = lost_stores.get(ctx)
-        if ctx.run_id != "run":  # checkpoint lost in the crash
+        if ctx.run_id not in ("run", "run-baseline-2"):  # checkpoint lost in the crash
             store.data["done"] = []
             store.data["exhausted"] = True
         return LostAgent(ctx, store)
