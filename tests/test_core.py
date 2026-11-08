@@ -355,3 +355,55 @@ def test_crash_before_effect_catches_eager_checkpoint():
     assert lost and all(f.crash_point.startswith("before #") for f in lost), str(report)
     assert report.crash_points == 4
     assert "crash before effect #" in str(report)
+
+
+class ReconcileOnceAgent:
+    """Reconciles against the effect log on the first resume only, then trusts
+    its checkpoint: safe after one crash, re-fires after a second."""
+
+    def __init__(self, ctx, store):
+        self.ctx, self.store = ctx, store
+        done = store.data.setdefault("done", set())
+        if ctx.effects.keys() and not store.data.get("reconciled"):
+            done.update(k.split(":", 1)[1] for k in ctx.effects.keys())
+            store.data["reconciled"] = True
+
+    def step(self, item):
+        done = self.store.data["done"]
+        if item in done:
+            return
+        self.ctx.effect("process", item, key=f"process:{item}")
+        done.add(item)
+
+
+def test_second_crash_flagged_only_with_max_crashes_2():
+    def factory():
+        stores = Stores()
+        return lambda ctx: ReconcileOnceAgent(ctx, stores.get(ctx))
+
+    single = conform(factory(), ["a", "b", "c"])
+    assert single.passed, str(single)
+    double = conform(factory(), ["a", "b", "c"], max_crashes=2)
+    replays = [f for f in double.findings if f.kind == "effect_replayed"]
+    assert replays and all("resume crash after #" in f.crash_point for f in replays), str(double)
+
+
+def test_good_agent_passes_double_crash():
+    stores = Stores()
+    report = conform(lambda ctx: GoodAgent(ctx, stores.get(ctx)), ["a", "b", "c"], max_crashes=2)
+    assert report.passed, str(report)
+    assert report.crash_points > 6
+
+
+def test_resume_crashed_when_third_run_raises():
+    stores = Stores()
+
+    class Agent(GoodAgent):
+        def __init__(self, ctx, store):
+            super().__init__(ctx, store)
+            store.data["starts"] = store.data.get("starts", 0) + 1
+            if store.data["starts"] >= 3:
+                raise ValueError("corrupt checkpoint")
+
+    report = conform(lambda ctx: Agent(ctx, stores.get(ctx)), ["a", "b"], max_crashes=2)
+    assert any(f.kind == "resume_crashed" and "corrupt checkpoint" in f.detail for f in report.findings), str(report)

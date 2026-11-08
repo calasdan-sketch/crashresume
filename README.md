@@ -8,7 +8,11 @@
 | `effect_replayed` | the same idempotency key fired twice (e.g. a double charge), or an unkeyed effect fired more often than in the baseline |
 | `resume_diverged` | the resumed run finished in a different state than the baseline |
 
-Two more findings can appear: `effect_lost` (a baseline idempotency key was never issued after resume) and `resume_crashed` (the resume run itself raised `InjectedCrash`).
+More findings can appear: `effect_lost` (a baseline idempotency key was never issued after resume), `crash_swallowed` (the subject caught the injected crash), and, only with `max_crashes=2`, `resume_crashed` (the third, crash-free run raised an exception).
+
+### Double crash (opt-in)
+
+`conform(..., max_crashes=2)` also crashes each resume after each of its own effects, then resumes a third time with no crash, and checks that final run like any other. This catches recovery code that is safe after one crash but not after a crash during recovery. It costs O(N²) scenarios for N effects, so it is off by default (`max_crashes=1`).
 
 Real agent frameworks hit exactly these failures: streamed state vanishes on cancel, a payment succeeds but the client times out, the resumed run re-issues the payment. `crashresume` makes that testable without a framework — the subject is any object with a `step(input)` method.
 

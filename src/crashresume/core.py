@@ -216,6 +216,7 @@ def conform(
     inputs: Iterable[Any],
     run_id: str = "run",
     crash_before: bool = True,
+    max_crashes: int = 1,
 ) -> ConformanceReport:
     """Run ``factory(ctx) -> subject`` to completion, then re-run it crashing at
     every effect boundary and compare against the baseline.
@@ -225,10 +226,18 @@ def conform(
     crash-before scenarios (process died before the effect committed; the
     resume must still issue it exactly once).
 
+    ``max_crashes=2`` also crashes each scenario's resume after each of its
+    effects and then resumes a third time with no crash. That is O(N^2)
+    scenarios, all counted in ``crash_points``. ``resume_crashed`` means that
+    third (clean) run raised; it can only appear with ``max_crashes=2``. Those
+    scenarios use run_id ``"run-<i>-<j>"``.
+
     Each crash point is an independent scenario: the factory is called again
     from scratch (baseline state included). Key per-scenario durable state by
     ``ctx.run_id`` so scenarios don't contaminate each other — see Context.
     """
+    if max_crashes not in (1, 2):
+        raise ValueError("max_crashes must be 1 or 2")
     inputs = list(inputs)
 
     baseline_log = EffectLog()
@@ -261,11 +270,38 @@ def conform(
                 continue
 
         # restart: fresh process model, same durable log
-        try:
-            agent = _run(factory, inputs, Context(run_id_k, log))
-        except InjectedCrash:
-            report.findings.append(Finding("resume_crashed", k, "resume run raised InjectedCrash again", point))
-            continue
+        agent = _run(factory, inputs, Context(run_id_k, log))
         _compare(report.findings, k, point, log, _snapshot(agent), base_keys, base_unkeyed, base_state)
+
+        # max_crashes=2: same first crash, then crash the resume after each of
+        # its effects, then resume a third time with no crash.
+        for j in itertools.count(1):
+            if max_crashes < 2:
+                break
+            run_id_kj = f"{run_id_k}-{j}"
+            point_j = f"{point}, resume crash after #{j}"
+            log = EffectLog()
+            try:
+                _run(factory, inputs, Context(run_id_kj, log, crash_at=k, crash_before=before))
+            except InjectedCrash:
+                pass
+            ctx = Context(run_id_kj, log, crash_at=j)
+            try:
+                _run(factory, inputs, ctx)
+            except InjectedCrash:
+                pass
+            else:
+                if ctx.crash_fired:
+                    report.findings.append(Finding(
+                        "crash_swallowed", k, "subject caught InjectedCrash; crash scenario not exercised", point_j))
+                break  # or: the resume finished before reaching effect #j
+            report.crash_points += 1
+            try:
+                agent = _run(factory, inputs, Context(run_id_kj, log))
+            except Exception as exc:
+                report.findings.append(Finding(
+                    "resume_crashed", k, f"third (clean) run raised {exc!r}", point_j))
+                continue
+            _compare(report.findings, k, point_j, log, _snapshot(agent), base_keys, base_unkeyed, base_state)
 
     return report
