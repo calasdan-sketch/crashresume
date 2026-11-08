@@ -106,10 +106,32 @@ def test_replay_agent_flagged():
     assert any(f.kind == "effect_replayed" for f in report.findings)
 
 
-def test_unkeyed_agent_still_conforms_when_count_stable():
+def test_unkeyed_refire_is_flagged_by_kind_and_payload():
+    # UnkeyedAgent saves its counter after the effect, so a crash in between
+    # makes the resume re-send the same unkeyed effect.
     stores = Stores()
     report = conform(lambda ctx: UnkeyedAgent(ctx, stores.get(ctx)), ["a", "b", "c", "d"])
+    replays = [f for f in report.findings if f.kind == "effect_replayed"]
+    assert replays and "(unkeyed, matched by kind+payload)" in replays[0].detail, str(report)
+    assert report.unkeyed_effects == 3
+    assert "note: 3 unkeyed effect(s) compared by kind+payload" in str(report)
+
+
+def test_unkeyed_resume_safe_agent_passes_with_note():
+    stores = Stores()
+
+    class Agent:
+        def __init__(self, ctx, store):
+            self.ctx, self.store = ctx, store
+
+        def step(self, item):
+            if ("email", item) in [(e.kind, e.payload) for e in self.ctx.effects.effects]:
+                return
+            self.ctx.effect("email", item)
+
+    report = conform(lambda ctx: Agent(ctx, stores.get(ctx)), ["a", "b"])
     assert report.passed, str(report)
+    assert "note: 2 unkeyed effect(s)" in str(report)
 
 
 def test_no_effects_trivially_passes():

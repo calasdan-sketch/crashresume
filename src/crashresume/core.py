@@ -16,6 +16,7 @@ the factory is called again to model a fresh process.
 from __future__ import annotations
 
 import itertools
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, List, Optional, Sequence
 
@@ -92,6 +93,7 @@ class Finding:
 @dataclass
 class ConformanceReport:
     crash_points: int = 0
+    unkeyed_effects: int = 0
     findings: List[Finding] = field(default_factory=list)
 
     @property
@@ -106,13 +108,18 @@ class ConformanceReport:
             f"conformance: {self.crash_points} crash point(s) tested, "
             f"{len(self.findings)} finding(s)"
         )
+        note = (
+            f"\n  note: {self.unkeyed_effects} unkeyed effect(s) compared by kind+payload"
+            " — give them keys for exact checks"
+            if self.unkeyed_effects else ""
+        )
         if not self.findings:
-            return head + " — PASS"
+            return head + " — PASS" + note
         body = "\n".join(
             f"  [{f.kind}] crash after effect #{f.crash_after}: {f.detail}"
             for f in self.findings
         )
-        return head + "\n" + body
+        return head + "\n" + body + note
 
 
 def _is_empty(value: Any) -> bool:
@@ -127,6 +134,10 @@ def _is_empty(value: Any) -> bool:
     if isinstance(value, (list, tuple, set)):
         return len(value) == 0 or all(_is_empty(v) for v in value)
     return False
+
+
+def _unkeyed(effects: Sequence[Effect]) -> Counter:
+    return Counter((e.kind, repr(e.payload)) for e in effects if e.key is None)
 
 
 def _snapshot(agent: Any) -> Any:
@@ -165,8 +176,11 @@ def conform(
     base_state = _snapshot(baseline_agent)
     base_effects = baseline_log.effects
     base_keys = [e.key for e in base_effects if e.key]
+    base_unkeyed = _unkeyed(base_effects)
 
-    report = ConformanceReport(crash_points=len(base_effects))
+    report = ConformanceReport(
+        crash_points=len(base_effects), unkeyed_effects=sum(base_unkeyed.values())
+    )
     if not base_effects:
         # Nothing to crash against: subject records no side effects through ctx.
         return report
@@ -212,6 +226,16 @@ def conform(
         for key in sorted(set(extra)):
             if not any(f.kind == "effect_replayed" and key in f.detail for f in report.findings):
                 report.findings.append(Finding("effect_replayed", k, f"key {key!r} appears more often than in baseline"))
+
+        # 2b. unkeyed effects, matched by (kind, repr(payload)) counts
+        final_unkeyed = _unkeyed(final_effects)
+        for kind, payload in sorted(final_unkeyed):
+            if final_unkeyed[(kind, payload)] > base_unkeyed[(kind, payload)]:
+                report.findings.append(Finding(
+                    "effect_replayed", k,
+                    f"{kind} {payload} issued more often than in baseline"
+                    " (unkeyed, matched by kind+payload)",
+                ))
 
         # 3. keyed effects that vanished
         for key in sorted(set(base_keys) - set(final_keys)):

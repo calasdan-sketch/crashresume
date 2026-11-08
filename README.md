@@ -5,7 +5,7 @@
 | Invariant | Meaning |
 |---|---|
 | `state_lost` | after restart, persisted state is gone while the baseline had state |
-| `effect_replayed` | the same idempotency key fired twice (e.g. a double charge) |
+| `effect_replayed` | the same idempotency key fired twice (e.g. a double charge), or an unkeyed effect fired more often than in the baseline |
 | `resume_diverged` | the resumed run finished in a different state than the baseline |
 
 Two more findings can appear: `effect_lost` (a baseline idempotency key was never issued after resume) and `resume_crashed` (the resume run itself raised `InjectedCrash`).
@@ -91,6 +91,7 @@ crashresume --selftest   # runs a conforming agent plus two broken ones and veri
 ## Notes
 
 - `InjectedCrash` derives from `BaseException` (like `KeyboardInterrupt`), so an `except Exception:` around a tool call cannot swallow it. A subject that catches it anyway (`except BaseException:`) and finishes its run gets a `crash_swallowed` finding: that crash scenario was not exercised.
+- Effects recorded without a `key` are compared by count of `(kind, repr(payload))`. That is weaker than a key: two legitimately identical effects look the same. The report prints `note: N unkeyed effect(s) compared by kind+payload — give them keys for exact checks` whenever the baseline had any.
 - Subjects that record no effects through `ctx` pass trivially — route real side effects through `ctx.effect` or the harness cannot observe them.
 - `state_lost` vs `resume_diverged`: an empty state after restart is "lost"; a non-empty but different final state is "diverged". Expose a `state()` method to opt into state comparison; without one, only effects are checked.
 - Persistence-agnostic: the subject owns persistence (SQLite, Redis, files, framework checkpoints); the harness only sees `ctx.effect` calls and `state()`. No specific backend is tested here.
