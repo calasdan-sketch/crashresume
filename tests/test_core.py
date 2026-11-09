@@ -484,3 +484,113 @@ def test_prefix_keys_are_reported_separately():
     details = [f.detail for f in report.findings]
     assert any(d.startswith("key 'ab'") for d in details), str(report)
     assert any(d.startswith("key 'a'") for d in details), str(report)
+
+
+def test_resume_exception_becomes_finding():
+    class Agent:
+        def __init__(self, ctx):
+            self.ctx = ctx
+            if ctx.effects.effects:
+                raise RuntimeError("boom on resume")
+
+        def step(self, item):
+            self.ctx.effect("e", item, key=item)
+
+    report = conform(lambda ctx: Agent(ctx), ["a", "b"], crash_before=False)
+    crashed = [f for f in report.findings if f.kind == "resume_crashed"]
+    assert len(crashed) == report.crash_points == 2, str(report)
+    assert "RuntimeError: boom on resume" in crashed[0].detail
+    assert not report.passed
+
+
+def test_baseline_exception_raises_clear_error():
+    class Agent:
+        def __init__(self, ctx):
+            pass
+
+        def step(self, item):
+            raise ValueError("bad")
+
+    import pytest
+    with pytest.raises(RuntimeError, match="baseline") as ei:
+        conform(lambda ctx: Agent(ctx), ["a"])
+    assert isinstance(ei.value.__cause__, ValueError)
+
+
+def test_lost_unkeyed_effect_flagged():
+    stores = Stores()
+
+    class Agent:
+        def __init__(self, ctx):
+            self.ctx, self.store = ctx, stores.get(ctx)
+
+        def step(self, item):
+            done = self.store.data.setdefault("done", set())
+            if item in done:
+                return
+            done.add(item)  # checkpoint first, then the unkeyed effect
+            self.ctx.effect("charge", item)
+
+        def state(self):
+            return sorted(self.store.data["done"])
+
+    report = conform(lambda ctx: Agent(ctx), ["a", "b"])
+    lost = [f for f in report.findings if f.kind == "effect_lost" and f.crash_point.startswith("before")]
+    assert lost and "kind+payload" in lost[0].detail, str(report)
+
+
+def test_keyed_effect_payload_change_flagged():
+    class Agent:
+        def __init__(self, ctx):
+            self.ctx = ctx
+            self.resumed = bool(ctx.effects.effects)
+
+        def step(self, item):
+            if self.resumed and item in [e.key for e in self.ctx.effects.effects]:
+                return
+            self.ctx.effect("charge", 200 if self.resumed else 100, key="k-a")
+
+    report = conform(lambda ctx: Agent(ctx), ["a"], crash_before=False)
+    assert any(f.kind == "effect_changed" for f in report.findings), str(report)
+
+
+def test_empty_string_key_is_a_key():
+    class Agent:
+        def __init__(self, ctx):
+            self.ctx = ctx
+
+        def step(self, item):
+            if "" not in self.ctx.effects.keys():
+                self.ctx.effect("e", item, key="")
+
+    report = conform(lambda ctx: Agent(ctx), ["a"])
+    assert report.crash_points == 2
+    assert report.passed, str(report)
+    assert not any(f.kind == "nondeterministic_baseline" for f in report.findings)
+
+
+def test_max_crashes_2_first_crash_swallowed():
+    class Agent:
+        def __init__(self, ctx):
+            self.ctx = ctx
+
+        def step(self, item):
+            try:
+                self.ctx.effect("e", item, key=item)
+            except BaseException:
+                if self.ctx.run_id.count("-") < 2:
+                    raise  # swallow only in the max_crashes=2 scenarios ("run-<i>-<j>")
+
+    report = conform(lambda ctx: Agent(ctx), ["a"], max_crashes=2, crash_before=False)
+    assert any(f.kind == "crash_swallowed" and "resume crash" in f.crash_point
+               for f in report.findings), str(report)
+
+
+def test_zero_effects_note():
+    class Silent:
+        def step(self, item):
+            pass
+
+    report = conform(lambda ctx: Silent(), [])
+    assert report.passed
+    assert "no effects observed: nothing was tested; route side effects through ctx.effect" in str(report)

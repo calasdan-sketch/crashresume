@@ -8,7 +8,16 @@
 | `effect_replayed` | the same idempotency key fired twice (e.g. a double charge), or an unkeyed effect fired more often than in the baseline |
 | `resume_diverged` | the resumed run finished in a different state than the baseline |
 
-More findings can appear: `effect_lost` (a baseline idempotency key was never issued after resume), `crash_swallowed` (the subject caught the injected crash), and, only with `max_crashes=2`, `resume_crashed` (the third, crash-free run raised an exception).
+More findings can appear:
+
+| Finding | Meaning |
+|---|---|
+| `effect_lost` | a baseline idempotency key was never issued after resume, or an unkeyed effect (matched by kind+payload) occurs fewer times than in the baseline |
+| `effect_changed` | a keyed effect was re-issued with the same key but a different kind or payload than in the baseline (effect order is not checked) |
+| `crash_swallowed` | the subject caught the injected crash |
+| `resume_crashed` | the crashing run or the resume raised an exception; the finding names the crash point and the exception type and message, and the remaining crash points still run |
+
+An exception in the baseline run (before any crash is injected) is not a finding: `conform` raises `RuntimeError` whose message says the subject failed in the crash-free baseline, chained from the original exception.
 
 ### Double crash (opt-in)
 
@@ -61,6 +70,8 @@ class MyAgent:
 
 Checking only `self.done` is not enough: a crash between the effect and the checkpoint makes the resume re-fire the charge, which the harness reports as `effect_replayed`.
 
+After every crash the full `inputs` list is sent again (this models at-least-once redelivery), so the subject must skip inputs it has already processed.
+
 The harness runs a baseline, then re-runs crashing right after each recorded effect (side effect committed, process dead before checkpoint — the nastiest real-world case), restarts via your factory, and compares state and effect logs. By default (`crash_before=True`) it also re-runs crashing right *before* each effect is recorded (process died before the effect committed); the resume must then still issue every baseline key exactly once, or you get `effect_lost`. So N recorded effects give 2N crash points; pass `crash_before=False` for the after-effect crashes only. Each finding names its crash point (`crash before effect #2`, `crash after effect #1`).
 
 ### Per-scenario state (important)
@@ -86,6 +97,8 @@ def test_agent_is_crash_safe(conform):
     conform(lambda ctx: MyAgent(ctx, store=DB), inputs=["a", "b", "c"])
 ```
 
+The fixture forwards extra keyword arguments to `crashresume.conform`, e.g. `conform(factory, inputs, max_crashes=2, crash_before=False)`.
+
 ## CLI demo
 
 ```bash
@@ -96,8 +109,10 @@ crashresume --selftest   # runs a conforming agent plus two broken ones and veri
 
 - `InjectedCrash` derives from `BaseException` (like `KeyboardInterrupt`), so an `except Exception:` around a tool call cannot swallow it. A subject that catches it anyway (`except BaseException:`) and finishes its run gets a `crash_swallowed` finding: that crash scenario was not exercised.
 - Effects recorded without a `key` are compared by count of `(kind, repr(payload))`. That is weaker than a key: two legitimately identical effects look the same. The report prints `note: N unkeyed effect(s) compared by kind+payload — give them keys for exact checks` whenever the baseline had any.
+- Unkeyed effects are also checked for loss: if an unkeyed `(kind, repr(payload))` occurs fewer times after resume than in the baseline, the finding is `effect_lost` (matched by kind+payload).
+- Keys are compared with `is not None`, so an empty-string key `""` counts as a key.
 - The baseline runs twice. If the two runs differ in effect keys or `state()` (for example keys built from `uuid4()` or the clock), the report has one finding, `nondeterministic_baseline`, naming the first difference, and no crash scenarios run: their results would be noise.
-- Subjects that record no effects through `ctx` pass trivially — route real side effects through `ctx.effect` or the harness cannot observe them.
+- If the baseline records zero effects, the report adds a note (`no effects observed: nothing was tested; route side effects through ctx.effect`) and still passes. Subjects that record no effects through `ctx` pass trivially — route real side effects through `ctx.effect` or the harness cannot observe them.
 - `state_lost` vs `resume_diverged`: an empty state after restart is "lost"; a non-empty but different final state is "diverged". Expose a `state()` method to opt into state comparison; without one, only effects are checked.
 - Persistence-agnostic: the subject owns persistence (SQLite, Redis, files, framework checkpoints); the harness only sees `ctx.effect` calls and `state()`. No specific backend is tested here.
 

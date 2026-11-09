@@ -94,7 +94,7 @@ class Context:
 
 @dataclass(frozen=True)
 class Finding:
-    kind: str          # state_lost | effect_replayed | effect_lost | resume_diverged | resume_crashed | crash_swallowed
+    kind: str          # state_lost | effect_replayed | effect_lost | effect_changed | resume_diverged | resume_crashed | crash_swallowed
     crash_after: int   # which effect boundary the crash was injected at
     detail: str
     crash_point: str = ""  # "after #k" or "before #k"
@@ -105,6 +105,7 @@ class ConformanceReport:
     crash_points: int = 0
     unkeyed_effects: int = 0
     findings: List[Finding] = field(default_factory=list)
+    notes: List[str] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
@@ -123,6 +124,7 @@ class ConformanceReport:
             " — give them keys for exact checks"
             if self.unkeyed_effects else ""
         )
+        note += "".join(f"\n  note: {n}" for n in self.notes)
         if not self.findings:
             return head + " — PASS" + note
         body = "\n".join(
@@ -177,13 +179,14 @@ def _run(factory: Callable[[Context], Any], inputs: Sequence[Any], ctx: Context)
 
 
 def _compare(findings: List[Finding], k: int, point: str, log: EffectLog, final_state: Any,
-             base_keys: List[str], base_unkeyed: Counter, base_state: Any) -> None:
+             base_keys: List[str], base_unkeyed: Counter, base_state: Any,
+             base_keyed: dict) -> None:
     """Check one resumed scenario against the baseline, appending to ``findings``."""
     def add(kind: str, detail: str) -> None:
         findings.append(Finding(kind, k, detail, point))
 
     final_effects = log.effects
-    final_keys = [e.key for e in final_effects if e.key]
+    final_keys = [e.key for e in final_effects if e.key is not None]
 
     # 1. duplicate idempotency keys in the final log
     seen: set = set()
@@ -206,6 +209,20 @@ def _compare(findings: List[Finding], k: int, point: str, log: EffectLog, final_
         if final_unkeyed[(kind, payload)] > base_unkeyed[(kind, payload)]:
             add("effect_replayed", f"{kind} {payload} issued more often than in baseline"
                 " (unkeyed, matched by kind+payload)")
+
+    # 2c. lost unkeyed effects, same kind+payload matching
+    for kind, payload in sorted(base_unkeyed):
+        if final_unkeyed[(kind, payload)] < base_unkeyed[(kind, payload)]:
+            add("effect_lost", f"{kind} {payload} issued less often than in baseline"
+                " (unkeyed, matched by kind+payload)")
+
+    # 2d. keyed effects whose kind or payload changed
+    changed: set = set()
+    for e in final_effects:
+        if e.key is not None and e.key in base_keyed and e.key not in changed                 and (e.kind, repr(e.payload)) != base_keyed[e.key]:
+            changed.add(e.key)
+            add("effect_changed", f"key {e.key!r} re-issued as {e.kind} {e.payload!r},"
+                f" baseline had {base_keyed[e.key][0]} {base_keyed[e.key][1]}")
 
     # 3. keyed effects that vanished
     for key in sorted(set(base_keys) - set(final_keys)):
@@ -250,8 +267,8 @@ def conform(
 
     ``max_crashes=2`` also crashes each scenario's resume after each of its
     effects and then resumes a third time with no crash. That is O(N^2)
-    scenarios, all counted in ``crash_points``. ``resume_crashed`` means that
-    third (clean) run raised; it can only appear with ``max_crashes=2``. Those
+    scenarios, all counted in ``crash_points``. ``resume_crashed`` means the resume (or, with
+    ``max_crashes=2``, a later run) raised an exception. Those
     scenarios use run_id ``"run-<i>-<j>"``.
 
     Each crash point is an independent scenario: the factory is called again
@@ -262,16 +279,25 @@ def conform(
         raise ValueError("max_crashes must be 1 or 2")
     inputs = list(inputs)
 
+    def baseline(rid: str, log: EffectLog) -> Any:
+        try:
+            return _run(factory, inputs, Context(rid, log))
+        except Exception as exc:
+            raise RuntimeError(
+                "subject failed in the crash-free baseline, before any crash was injected: "
+                f"{type(exc).__name__}: {exc}") from exc
+
     baseline_log = EffectLog()
-    baseline_agent = _run(factory, inputs, Context(run_id, baseline_log))
+    baseline_agent = baseline(run_id, baseline_log)
     base_state = _snapshot(baseline_agent)
     base_effects = baseline_log.effects
-    base_keys = [e.key for e in base_effects if e.key]
+    base_keys = [e.key for e in base_effects if e.key is not None]
+    base_keyed = {e.key: (e.kind, repr(e.payload)) for e in base_effects if e.key is not None}
 
     # determinism guard: a second baseline must match the first, or every
     # crash comparison below would be noise
     log2 = EffectLog()
-    state2 = _snapshot(_run(factory, inputs, Context(f"{run_id}-baseline-2", log2)))
+    state2 = _snapshot(baseline(f"{run_id}-baseline-2", log2))
     diff = _first_difference(base_keys, log2.keys(), base_state, state2)
     if diff:
         return ConformanceReport(findings=[Finding(
@@ -286,6 +312,12 @@ def conform(
     if crash_before:
         points += [(k, True) for k in range(1, n + 1)]
     report = ConformanceReport(crash_points=len(points), unkeyed_effects=sum(base_unkeyed.values()))
+    if n == 0:
+        report.notes.append("no effects observed: nothing was tested; route side effects through ctx.effect")
+
+    def crashed(k: int, point: str, where: str, exc: Exception) -> None:
+        report.findings.append(Finding(
+            "resume_crashed", k, f"{where} raised {type(exc).__name__}: {exc}", point))
 
     for i, (k, before) in enumerate(points, start=1):
         run_id_k = f"{run_id}-{i}"
@@ -297,6 +329,9 @@ def conform(
             _run(factory, inputs, ctx)
         except InjectedCrash:
             pass  # expected
+        except Exception as exc:
+            crashed(k, point, "crashing run", exc)
+            continue
         else:
             if ctx.crash_fired:
                 report.findings.append(Finding(
@@ -304,8 +339,13 @@ def conform(
                 continue
 
         # restart: fresh process model, same durable log
-        agent = _run(factory, inputs, Context(run_id_k, log))
-        _compare(report.findings, k, point, log, _snapshot(agent), base_keys, base_unkeyed, base_state)
+        try:
+            agent = _run(factory, inputs, Context(run_id_k, log))
+        except Exception as exc:
+            crashed(k, point, "resume", exc)
+            continue
+        _compare(report.findings, k, point, log, _snapshot(agent), base_keys, base_unkeyed, base_state,
+                 base_keyed)
 
         # max_crashes=2: same first crash, then crash the resume after each of
         # its effects, then resume a third time with no crash.
@@ -315,15 +355,27 @@ def conform(
             run_id_kj = f"{run_id_k}-{j}"
             point_j = f"{point}, resume crash after #{j}"
             log = EffectLog()
+            ctx1 = Context(run_id_kj, log, crash_at=k, crash_before=before)
             try:
-                _run(factory, inputs, Context(run_id_kj, log, crash_at=k, crash_before=before))
+                _run(factory, inputs, ctx1)
             except InjectedCrash:
                 pass
+            except Exception as exc:
+                crashed(k, point_j, "crashing run", exc)
+                break
+            else:
+                if ctx1.crash_fired:
+                    report.findings.append(Finding(
+                        "crash_swallowed", k, "subject caught InjectedCrash; crash scenario not exercised", point_j))
+                    break
             ctx = Context(run_id_kj, log, crash_at=j)
             try:
                 _run(factory, inputs, ctx)
             except InjectedCrash:
                 pass
+            except Exception as exc:
+                crashed(k, point_j, "resume", exc)
+                break
             else:
                 if ctx.crash_fired:
                     report.findings.append(Finding(
@@ -333,9 +385,9 @@ def conform(
             try:
                 agent = _run(factory, inputs, Context(run_id_kj, log))
             except Exception as exc:
-                report.findings.append(Finding(
-                    "resume_crashed", k, f"third (clean) run raised {exc!r}", point_j))
+                crashed(k, point_j, "third (clean) run", exc)
                 continue
-            _compare(report.findings, k, point_j, log, _snapshot(agent), base_keys, base_unkeyed, base_state)
+            _compare(report.findings, k, point_j, log, _snapshot(agent), base_keys, base_unkeyed, base_state,
+                     base_keyed)
 
     return report

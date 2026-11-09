@@ -1,0 +1,22 @@
+# Changelog
+
+## Unreleased
+
+Changes since 0.1.0 (version not bumped here).
+
+### Added
+- `crash_before=True` (default): also crash right before each effect is recorded.
+- `max_crashes=2`: opt-in double-crash scenarios (O(N^2)); the resume is crashed after each of its effects, then a third clean run is checked.
+- `async def` support for subjects' `step()` and `state()`.
+- Determinism guard: the baseline runs twice; if the runs differ, one `nondeterministic_baseline` finding is reported and no crash scenarios run.
+- Unkeyed effects are compared by `(kind, repr(payload))` counts, with a report note.
+- New findings: `effect_lost` for unkeyed effects that occur fewer times than in the baseline, `effect_changed` for keyed effects re-issued with a different kind or payload.
+- `resume_crashed` is now reported for any exception in the crashing run or the resume (not only with `max_crashes=2`), and the remaining crash points still run.
+- `crash_swallowed` is also checked on the first crash of `max_crashes=2` scenarios.
+- Report note when the baseline records zero effects (`ConformanceReport.notes`); `passed` is unchanged.
+- pytest `conform` fixture forwards extra keyword arguments (`crash_before`, `max_crashes`) to `conform`.
+- pytest config in `pyproject.toml` (`pythonpath = ["src"]`), so `python -m pytest -q` runs from a clean checkout.
+
+### Changed
+- An exception in the crash-free baseline now raises `RuntimeError` mentioning the baseline, chained from the original.
+- Empty-string keys are treated as keys (`is not None` checks).

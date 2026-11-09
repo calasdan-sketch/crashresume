@@ -52,3 +52,21 @@ def test_plugin_fixture_registered_and_asserting(tmp_path, pytester):
     pytester.makeconftest("from crashresume.pytest_plugin import conform  # noqa: F401")
     result = pytester.runpytest()
     assert result.ret == 0
+
+
+def test_fixture_forwards_kwargs(pytester):
+    pytester.makepyfile("""
+        class Agent:
+            def __init__(self, ctx):
+                self.ctx = ctx
+
+            def step(self, item):
+                if item not in self.ctx.effects.keys():
+                    self.ctx.effect("e", item, key=item)
+
+        def test_kwargs(conform):
+            r = conform(lambda ctx: Agent(ctx), ["a", "b"], max_crashes=2, crash_before=False)
+            assert r.crash_points > 2  # double-crash scenarios were counted
+    """)
+    pytester.makeconftest("from crashresume.pytest_plugin import conform  # noqa: F401")
+    assert pytester.runpytest().ret == 0

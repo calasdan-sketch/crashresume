@@ -16,8 +16,8 @@ def conform():
             conform(lambda ctx: make_agent(ctx), inputs=["a", "b", "c"])
     """
 
-    def run(factory, inputs, run_id: str = "run") -> core.ConformanceReport:
-        report = core.conform(factory, inputs, run_id=run_id)
+    def run(factory, inputs, run_id: str = "run", **kwargs) -> core.ConformanceReport:
+        report = core.conform(factory, inputs, run_id=run_id, **kwargs)
         assert report.passed, str(report)
         return report
 
