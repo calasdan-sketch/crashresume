@@ -123,12 +123,12 @@ class ConformanceReport:
         )
         note = (
             f"\n  note: {self.unkeyed_effects} unkeyed effect(s) compared by kind+payload"
-            " — give them keys for exact checks"
+            " -- give them keys for exact checks"
             if self.unkeyed_effects else ""
         )
         note += "".join(f"\n  note: {n}" for n in self.notes)
         if not self.findings:
-            return head + " — PASS" + note
+            return head + " -- PASS" + note
         body = "\n".join(
             f"  [{f.kind}] crash {(f.crash_point or 'after').split()[0]} effect #{f.crash_after}: {f.detail}"
             for f in self.findings
@@ -154,13 +154,16 @@ def _unkeyed(effects: Sequence[Effect]) -> Counter:
     return Counter((e.kind, e.payload_repr) for e in effects if e.key is None)
 
 
+_NO_STATE = object()  # subject has no state(); distinct from a state() that returns None
+
+
 def _snapshot(agent: Any) -> Any:
-    """Observable state of a subject: its ``state()`` result, or None (no state
-    comparison) when it has none. Opt-in by design: comparing raw attributes
+    """Observable state of a subject: its ``state()`` result (None included), or
+    ``_NO_STATE`` (no state comparison) when it has none. Opt-in by design: comparing raw attributes
     flags identity-compared objects (DB handles, stores) as divergence."""
     state = getattr(agent, "state", None)
     if not callable(state):
-        return None
+        return _NO_STATE
     result = state()
     if inspect.iscoroutine(result):
         return asyncio.run(result)
@@ -178,23 +181,31 @@ def _run(factory: Callable[[Context], Any], inputs: Sequence[Any], ctx: Context,
     subjects on the same event loop as step(). A state() failure is raised as
     ``_StateError`` so callers can tell it from a step failure."""
     agent = factory(ctx)
+
+    async def steps(pending: Any, rest: Sequence[Any]) -> Any:
+        if pending is not None:
+            await pending
+        for item in rest:
+            r = agent.step(item)
+            if inspect.isawaitable(r):
+                await r
+        if not want_state:
+            return None
+        try:
+            state = getattr(agent, "state", None)
+            if not callable(state):
+                return _NO_STATE
+            result = state()
+            return await result if inspect.isawaitable(result) else result
+        except Exception as exc:
+            raise _StateError() from exc
+
     if inspect.iscoroutinefunction(agent.step):
-        async def steps() -> Any:
-            for item in inputs:
-                await agent.step(item)
-            if not want_state:
-                return None
-            try:
-                state = getattr(agent, "state", None)
-                if not callable(state):
-                    return None
-                result = state()
-                return await result if inspect.isawaitable(result) else result
-            except Exception as exc:
-                raise _StateError() from exc
-        return agent, asyncio.run(steps())  # one event loop per run; InjectedCrash propagates
-    for item in inputs:
-        agent.step(item)
+        return agent, asyncio.run(steps(None, inputs))  # one event loop per run; InjectedCrash propagates
+    for i, item in enumerate(inputs):
+        r = agent.step(item)
+        if inspect.isawaitable(r):  # sync wrapper/partial/async __call__ returning a coroutine
+            return agent, asyncio.run(steps(r, inputs[i + 1:]))
     if not want_state:
         return agent, None
     try:
@@ -259,7 +270,7 @@ def _compare(findings: List[Finding], k: int, point: str, log: EffectLog, final_
     #    state only when the loss survives the whole resume: final state is
     #    empty while the baseline had state (state_lost), or non-empty but
     #    different (resume_diverged).
-    if base_state is not None and final_state is not None:
+    if base_state is not _NO_STATE and final_state is not _NO_STATE:
         if _is_empty(final_state) and not _is_empty(base_state):
             add("state_lost", f"final state {final_state!r} is empty but baseline state was {base_state!r}")
         elif final_state != base_state:
@@ -330,7 +341,7 @@ def conform(
         return ConformanceReport(findings=[Finding(
             "nondeterministic_baseline", 0,
             f"two baseline runs differ ({diff}); crash results would be noise"
-            " — make keys/state deterministic (seed, fixed clock)",
+            " -- make keys/state deterministic (seed, fixed clock)",
         )])
     base_unkeyed = _unkeyed(base_effects)
 

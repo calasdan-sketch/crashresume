@@ -28,4 +28,7 @@ Changes since 0.1.0 (version not bumped here).
 - Packaging: build requires `setuptools>=77`, ships `py.typed`, version is read from `crashresume.__version__`.
 
 ### Fixed
+- A `state()` that returns `None` after a resume is no longer skipped: it is reported as `state_lost` (or `resume_diverged`) against a baseline with state. Subjects without `state()` are still not compared.
+- A `step()` that returns an awaitable without being `async def` (sync wrapper, `functools.partial`, async `__call__`) is now awaited instead of silently dropped.
+- Report and `--selftest` text is ASCII-only (em dash replaced by ` -- `), so printing no longer raises `UnicodeEncodeError` on non-UTF-8 stdout.
 - Effect payloads are compared by their `repr` taken when the effect is recorded, so mutating a payload after `ctx.effect(...)` no longer causes a false `effect_changed`.

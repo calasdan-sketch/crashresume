@@ -676,3 +676,88 @@ def test_payload_mutation_after_effect_is_not_effect_changed():
 
     report = conform(lambda ctx: A(ctx), ["a"], max_crashes=2)
     assert not any(f.kind == "effect_changed" for f in report.findings), str(report)
+
+
+def test_state_returning_none_after_resume_is_state_lost():
+    class A:
+        def __init__(self, ctx):
+            self.ctx = ctx
+
+        def step(self, item):
+            if item not in self.ctx.effects.keys():
+                self.ctx.effect("e", item, key=item)
+
+        def state(self):
+            return {"n": 2} if self.ctx.run_id in ("run", "run-baseline-2") else None
+
+    report = conform(A, ["a", "b"])
+    assert any(f.kind == "state_lost" for f in report.findings)
+
+
+def test_subject_without_state_has_no_state_findings():
+    class A:
+        def __init__(self, ctx):
+            self.ctx = ctx
+
+        def step(self, item):
+            if item not in self.ctx.effects.keys():
+                self.ctx.effect("e", item, key=item)
+
+    assert conform(A, ["a", "b"]).passed
+
+
+class _Wrapped:
+    """step() is a plain def returning a coroutine."""
+
+    def __init__(self, ctx, replay=False):
+        self.ctx, self.replay = ctx, replay
+
+    def step(self, item):
+        return self._s(item)
+
+    async def _s(self, item):
+        if self.replay or item not in self.ctx.effects.keys():
+            self.ctx.effect("e", item, key=item)
+
+
+def test_sync_step_returning_coroutine_is_awaited():
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        report = conform(_Wrapped, ["a", "b"])
+    assert report.passed and report.crash_points > 0
+
+
+def test_sync_step_returning_coroutine_catches_replay():
+    report = conform(lambda ctx: _Wrapped(ctx, replay=True), ["a", "b"])
+    assert any(f.kind == "effect_replayed" for f in report.findings)
+
+
+def test_report_text_is_ascii():
+    class Unkeyed:
+        def __init__(self, ctx):
+            self.ctx = ctx
+
+        def step(self, item):
+            if not self.ctx.effects.effects:
+                self.ctx.effect("e", item)
+
+    assert "--" in str(conform(Unkeyed, ["a"]))
+    str(conform(Unkeyed, ["a"])).encode("ascii")
+    bad = conform(lambda ctx: _Wrapped(ctx, replay=True), ["a"])
+    assert bad.findings
+    str(bad).encode("ascii")
+
+
+def test_state_raising_on_third_run_names_state():
+    import re
+
+    class A(StateRaises):
+        def state(self):
+            if re.fullmatch(r"run-\d+-\d+", self.ctx.run_id):
+                raise ValueError("boom")
+            return {"x": 1}
+
+    report = conform(lambda ctx: A(ctx, True), ["a", "b"], max_crashes=2)
+    assert any("state()" in f.detail for f in report.findings)

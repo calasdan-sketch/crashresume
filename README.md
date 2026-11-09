@@ -23,7 +23,7 @@ An exception in the baseline run (before any crash is injected) is not a finding
 
 `conform(..., max_crashes=2)` also crashes each resume after each of its own effects, then resumes a third time with no crash, and checks that final run like any other. This catches recovery code that is safe after one crash but not after a crash during recovery. It costs O(N²) scenarios for N effects, so it is off by default (`max_crashes=1`).
 
-Real agent frameworks hit exactly these failures: streamed state vanishes on cancel, a payment succeeds but the client times out, the resumed run re-issues the payment. `crashresume` makes that testable without a framework — the subject is any object with a `step(input)` method. `step` and `state()` may be `async def`: each run then drives all inputs through one `asyncio.run` call. `ctx.effect` itself stays synchronous.
+Real agent frameworks hit exactly these failures: streamed state vanishes on cancel, a payment succeeds but the client times out, the resumed run re-issues the payment. `crashresume` makes that testable without a framework — the subject is any object with a `step(input)` method. `step` and `state()` may be `async def`, or `step` may be any callable that returns an awaitable (a sync wrapper, `functools.partial`, a decorated function): each run then drives all inputs through one `asyncio.run` call. `ctx.effect` itself stays synchronous.
 
 ## Install
 
@@ -108,7 +108,7 @@ crashresume --selftest   # runs a conforming agent plus two broken ones and veri
 ## Notes
 
 - `InjectedCrash` derives from `BaseException` (like `KeyboardInterrupt`), so an `except Exception:` around a tool call cannot swallow it. A subject that catches it anyway (`except BaseException:`) and finishes its run gets a `crash_swallowed` finding: that crash scenario was not exercised.
-- Effects recorded without a `key` are compared by count of `(kind, repr(payload))`. That is weaker than a key: two legitimately identical effects look the same. The report prints `note: N unkeyed effect(s) compared by kind+payload — give them keys for exact checks` whenever the baseline had any.
+- Effects recorded without a `key` are compared by count of `(kind, repr(payload))`. That is weaker than a key: two legitimately identical effects look the same. The report prints `note: N unkeyed effect(s) compared by kind+payload -- give them keys for exact checks` whenever the baseline had any.
 - Unkeyed effects are also checked for loss: if an unkeyed `(kind, repr(payload))` occurs fewer times after resume than in the baseline, the finding is `effect_lost` (matched by kind+payload).
 - Keys are compared with `is not None`, so an empty-string key `""` counts as a key.
 - The baseline runs twice. If the two runs differ in effect keys or `state()` (for example keys built from `uuid4()` or the clock), the report has one finding, `nondeterministic_baseline`, naming the first difference, and no crash scenarios run: their results would be noise.
