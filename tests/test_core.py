@@ -570,20 +570,26 @@ def test_empty_string_key_is_a_key():
 
 
 def test_max_crashes_2_first_crash_swallowed():
+    from collections import Counter
+    calls = Counter()
+
     class Agent:
         def __init__(self, ctx):
             self.ctx = ctx
+            calls[ctx.run_id] += 1
+            self.swallow = calls[ctx.run_id] == 1  # only the first (crashing) run per scenario
 
         def step(self, item):
             try:
                 self.ctx.effect("e", item, key=item)
             except BaseException:
-                if self.ctx.run_id.count("-") < 2:
-                    raise  # swallow only in the max_crashes=2 scenarios ("run-<i>-<j>")
+                if not self.swallow:
+                    raise
 
     report = conform(lambda ctx: Agent(ctx), ["a"], max_crashes=2, crash_before=False)
-    assert any(f.kind == "crash_swallowed" and "resume crash" in f.crash_point
-               for f in report.findings), str(report)
+    swallowed = [f for f in report.findings if f.kind == "crash_swallowed"]
+    assert swallowed, str(report)
+    assert swallowed[0].crash_point == "after #1"  # first-crash label, no resume-crash-after suffix
 
 
 def test_zero_effects_note():
@@ -594,3 +600,79 @@ def test_zero_effects_note():
     report = conform(lambda ctx: Silent(), [])
     assert report.passed
     assert "no effects observed: nothing was tested; route side effects through ctx.effect" in str(report)
+
+
+class StateRaises:
+    """state() raises in every non-baseline run when ``fail`` is set."""
+
+    def __init__(self, ctx, fail):
+        self.ctx, self.fail = ctx, fail
+
+    def step(self, item):
+        if item not in self.ctx.effects.keys():
+            self.ctx.effect("e", item, key=item)
+
+    def state(self):
+        if self.fail and self.ctx.run_id not in ("run", "run-baseline-2"):
+            raise ValueError("boom")
+        return {"x": 1}
+
+
+def test_state_exception_reported_as_resume_crashed():
+    bad = conform(lambda ctx: StateRaises(ctx, True), ["a", "b"])
+    twin = conform(lambda ctx: StateRaises(ctx, False), ["a", "b"])
+    crashed = [f for f in bad.findings if f.kind == "resume_crashed"]
+    assert crashed and all("state()" in f.detail and "ValueError" in f.detail for f in crashed)
+    assert bad.crash_points == twin.crash_points
+    assert len(crashed) == bad.crash_points
+
+
+def test_state_exception_in_baseline_is_runtime_error():
+    import pytest
+
+    class Bad(StateRaises):
+        def state(self):
+            raise ValueError("boom")
+
+    with pytest.raises(RuntimeError, match="baseline") as ei:
+        conform(lambda ctx: Bad(ctx, True), ["a"])
+    assert isinstance(ei.value.__cause__, ValueError)
+
+
+def test_async_state_runs_on_step_loop():
+    import asyncio
+    seen = []
+
+    class A:
+        def __init__(self, ctx):
+            self.ctx = ctx
+
+        async def step(self, item):
+            self.loop = asyncio.get_running_loop()
+            if item not in self.ctx.effects.keys():
+                self.ctx.effect("e", item, key=item)
+
+        async def state(self):
+            same = asyncio.get_running_loop() is self.loop
+            seen.append(same)
+            return {"same": True}
+
+    report = conform(lambda ctx: A(ctx), ["a"])
+    assert report.passed, str(report)
+    assert seen and all(seen)
+
+
+def test_payload_mutation_after_effect_is_not_effect_changed():
+    class A:
+        def __init__(self, ctx):
+            self.ctx = ctx
+
+        def step(self, item):
+            if "k" in self.ctx.effects.keys():
+                return
+            p = {"n": []}
+            self.ctx.effect("charge", p, key="k")
+            p["n"].append(1)
+
+    report = conform(lambda ctx: A(ctx), ["a"], max_crashes=2)
+    assert not any(f.kind == "effect_changed" for f in report.findings), str(report)

@@ -36,6 +36,7 @@ class Effect:
     payload: Any = None
     key: Optional[str] = None
     seq: int = 0
+    payload_repr: str = ""  # repr(payload) at record time; later mutation can't change comparisons
 
 
 class EffectLog:
@@ -45,7 +46,8 @@ class EffectLog:
         self._effects: List[Effect] = []
 
     def record(self, kind: str, payload: Any = None, key: Optional[str] = None) -> Effect:
-        e = Effect(kind=kind, payload=payload, key=key, seq=len(self._effects))
+        e = Effect(kind=kind, payload=payload, key=key, seq=len(self._effects),
+                   payload_repr=repr(payload))
         self._effects.append(e)
         return e
 
@@ -149,7 +151,7 @@ def _is_empty(value: Any) -> bool:
 
 
 def _unkeyed(effects: Sequence[Effect]) -> Counter:
-    return Counter((e.kind, repr(e.payload)) for e in effects if e.key is None)
+    return Counter((e.kind, e.payload_repr) for e in effects if e.key is None)
 
 
 def _snapshot(agent: Any) -> Any:
@@ -165,17 +167,40 @@ def _snapshot(agent: Any) -> Any:
     return result
 
 
-def _run(factory: Callable[[Context], Any], inputs: Sequence[Any], ctx: Context) -> Any:
+class _StateError(Exception):
+    """state() raised; ``__cause__`` is the original exception."""
+
+
+def _run(factory: Callable[[Context], Any], inputs: Sequence[Any], ctx: Context,
+         want_state: bool = False) -> Any:
+    """Run the subject; returns ``(agent, snapshot)``. state() is only called
+    after every step finished (never after an InjectedCrash), and for async
+    subjects on the same event loop as step(). A state() failure is raised as
+    ``_StateError`` so callers can tell it from a step failure."""
     agent = factory(ctx)
     if inspect.iscoroutinefunction(agent.step):
-        async def steps() -> None:
+        async def steps() -> Any:
             for item in inputs:
                 await agent.step(item)
-        asyncio.run(steps())  # one event loop per run; InjectedCrash propagates
-        return agent
+            if not want_state:
+                return None
+            try:
+                state = getattr(agent, "state", None)
+                if not callable(state):
+                    return None
+                result = state()
+                return await result if inspect.isawaitable(result) else result
+            except Exception as exc:
+                raise _StateError() from exc
+        return agent, asyncio.run(steps())  # one event loop per run; InjectedCrash propagates
     for item in inputs:
         agent.step(item)
-    return agent
+    if not want_state:
+        return agent, None
+    try:
+        return agent, _snapshot(agent)
+    except Exception as exc:
+        raise _StateError() from exc
 
 
 def _compare(findings: List[Finding], k: int, point: str, log: EffectLog, final_state: Any,
@@ -219,7 +244,7 @@ def _compare(findings: List[Finding], k: int, point: str, log: EffectLog, final_
     # 2d. keyed effects whose kind or payload changed
     changed: set = set()
     for e in final_effects:
-        if e.key is not None and e.key in base_keyed and e.key not in changed                 and (e.kind, repr(e.payload)) != base_keyed[e.key]:
+        if e.key is not None and e.key in base_keyed and e.key not in changed                 and (e.kind, e.payload_repr) != base_keyed[e.key]:
             changed.add(e.key)
             add("effect_changed", f"key {e.key!r} re-issued as {e.kind} {e.payload!r},"
                 f" baseline had {base_keyed[e.key][0]} {base_keyed[e.key][1]}")
@@ -281,23 +306,25 @@ def conform(
 
     def baseline(rid: str, log: EffectLog) -> Any:
         try:
-            return _run(factory, inputs, Context(rid, log))
+            return _run(factory, inputs, Context(rid, log), want_state=True)[1]
         except Exception as exc:
+            where = "subject failed"
+            if isinstance(exc, _StateError):
+                where, exc = "subject's state() failed", exc.__cause__
             raise RuntimeError(
-                "subject failed in the crash-free baseline, before any crash was injected: "
+                f"{where} in the crash-free baseline, before any crash was injected: "
                 f"{type(exc).__name__}: {exc}") from exc
 
     baseline_log = EffectLog()
-    baseline_agent = baseline(run_id, baseline_log)
-    base_state = _snapshot(baseline_agent)
+    base_state = baseline(run_id, baseline_log)
     base_effects = baseline_log.effects
     base_keys = [e.key for e in base_effects if e.key is not None]
-    base_keyed = {e.key: (e.kind, repr(e.payload)) for e in base_effects if e.key is not None}
+    base_keyed = {e.key: (e.kind, e.payload_repr) for e in base_effects if e.key is not None}
 
     # determinism guard: a second baseline must match the first, or every
     # crash comparison below would be noise
     log2 = EffectLog()
-    state2 = _snapshot(baseline(f"{run_id}-baseline-2", log2))
+    state2 = baseline(f"{run_id}-baseline-2", log2)
     diff = _first_difference(base_keys, log2.keys(), base_state, state2)
     if diff:
         return ConformanceReport(findings=[Finding(
@@ -340,11 +367,14 @@ def conform(
 
         # restart: fresh process model, same durable log
         try:
-            agent = _run(factory, inputs, Context(run_id_k, log))
+            _, final_state = _run(factory, inputs, Context(run_id_k, log), want_state=True)
+        except _StateError as exc:
+            crashed(k, point, "state()", exc.__cause__)
+            continue
         except Exception as exc:
             crashed(k, point, "resume", exc)
             continue
-        _compare(report.findings, k, point, log, _snapshot(agent), base_keys, base_unkeyed, base_state,
+        _compare(report.findings, k, point, log, final_state, base_keys, base_unkeyed, base_state,
                  base_keyed)
 
         # max_crashes=2: same first crash, then crash the resume after each of
@@ -383,11 +413,14 @@ def conform(
                 break  # or: the resume finished before reaching effect #j
             report.crash_points += 1
             try:
-                agent = _run(factory, inputs, Context(run_id_kj, log))
+                _, final_state = _run(factory, inputs, Context(run_id_kj, log), want_state=True)
+            except _StateError as exc:
+                crashed(k, point_j, "state()", exc.__cause__)
+                continue
             except Exception as exc:
                 crashed(k, point_j, "third (clean) run", exc)
                 continue
-            _compare(report.findings, k, point_j, log, _snapshot(agent), base_keys, base_unkeyed, base_state,
+            _compare(report.findings, k, point_j, log, final_state, base_keys, base_unkeyed, base_state,
                      base_keyed)
 
     return report

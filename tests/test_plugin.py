@@ -66,7 +66,12 @@ def test_fixture_forwards_kwargs(pytester):
 
         def test_kwargs(conform):
             r = conform(lambda ctx: Agent(ctx), ["a", "b"], max_crashes=2, crash_before=False)
-            assert r.crash_points > 2  # double-crash scenarios were counted
+            from crashresume import conform as direct
+            kw = dict(max_crashes=2, crash_before=False)
+            expected = direct(lambda ctx: Agent(ctx), ["a", "b"], **kw).crash_points
+            assert r.crash_points == expected
+            assert r.crash_points != direct(lambda ctx: Agent(ctx), ["a", "b"],
+                                            max_crashes=2, crash_before=True).crash_points
     """)
     pytester.makeconftest("from crashresume.pytest_plugin import conform  # noqa: F401")
     assert pytester.runpytest().ret == 0

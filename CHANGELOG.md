@@ -8,7 +8,7 @@ Changes since 0.1.0 (version not bumped here).
 - `crash_before=True` (default): also crash right before each effect is recorded.
 - `max_crashes=2`: opt-in double-crash scenarios (O(N^2)); the resume is crashed after each of its effects, then a third clean run is checked.
 - `async def` support for subjects' `step()` and `state()`.
-- Determinism guard: the baseline runs twice; if the runs differ, one `nondeterministic_baseline` finding is reported and no crash scenarios run.
+- Determinism guard: the baseline runs twice; if the runs differ (compares effect keys and `state()`, not unkeyed effects or payloads), one `nondeterministic_baseline` finding is reported and no crash scenarios run.
 - Unkeyed effects are compared by `(kind, repr(payload))` counts, with a report note.
 - New findings: `effect_lost` for unkeyed effects that occur fewer times than in the baseline, `effect_changed` for keyed effects re-issued with a different kind or payload.
 - `resume_crashed` is now reported for any exception in the crashing run or the resume (not only with `max_crashes=2`), and the remaining crash points still run.
@@ -20,3 +20,12 @@ Changes since 0.1.0 (version not bumped here).
 ### Changed
 - An exception in the crash-free baseline now raises `RuntimeError` mentioning the baseline, chained from the original.
 - Empty-string keys are treated as keys (`is not None` checks).
+- `InjectedCrash` is a `BaseException`, so `except Exception` in a subject cannot swallow it; `crash_swallowed` is reported when it is swallowed anyway.
+- State comparison only happens when the subject defines `state()`.
+- Replay de-duplication is exact per scenario.
+- An exception raised by `state()` after a resume is reported as `resume_crashed` (naming `state()`) and the remaining crash points still run; in the baseline it raises `RuntimeError` mentioning the baseline.
+- Async `state()` now runs on the same event loop as `async step()`.
+- Packaging: build requires `setuptools>=77`, ships `py.typed`, version is read from `crashresume.__version__`.
+
+### Fixed
+- Effect payloads are compared by their `repr` taken when the effect is recorded, so mutating a payload after `ctx.effect(...)` no longer causes a false `effect_changed`.

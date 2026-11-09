@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "crashresume"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Conformance harness that proves an agent survives crash/restart without losing state or replaying effects"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -22,6 +22,12 @@ crashresume = "crashresume.cli:main"
 
 [project.entry-points.pytest11]
 crashresume = "crashresume.pytest_plugin"
+
+[tool.setuptools.dynamic]
+version = {attr = "crashresume.__version__"}
+
+[tool.setuptools.package-data]
+crashresume = ["py.typed"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
