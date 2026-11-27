@@ -1,5 +1,6 @@
 import sys
 import textwrap
+
 from crashresume.cli import main
 
 
@@ -62,7 +63,10 @@ def test_check_prints_one_line_verdict(tmp_path, monkeypatch, capsys):
     assert "ok: no crash-safety findings" in capsys.readouterr().out
     _mod(tmp_path, monkeypatch, BAD)
     main(["check", "myagent:Agent", "--inputs", "a,b"])
-    assert "needs attention: fix the findings above, then re-run: crashresume check myagent:Agent" in capsys.readouterr().out
+    assert (
+        "needs attention: fix the findings above, then re-run: crashresume check myagent:Agent"
+        in capsys.readouterr().out
+    )
 
 
 def test_check_import_error_in_user_module_is_one_line(tmp_path, monkeypatch, capsys):

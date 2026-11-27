@@ -4,6 +4,7 @@ Every factory here keys its durable store by ``ctx.run_id`` so that each crash
 scenario starts from the same initial state as the baseline — the documented
 isolation protocol.
 """
+
 from crashresume import ConformanceReport, Context, EffectLog, InjectedCrash, conform
 
 
@@ -110,9 +111,13 @@ def test_unkeyed_refire_is_flagged_by_kind_and_payload():
     # UnkeyedAgent saves its counter after the effect, so a crash in between
     # makes the resume re-send the same unkeyed effect.
     stores = Stores()
-    report = conform(lambda ctx: UnkeyedAgent(ctx, stores.get(ctx)), ["a", "b", "c", "d"])
+    report = conform(
+        lambda ctx: UnkeyedAgent(ctx, stores.get(ctx)), ["a", "b", "c", "d"]
+    )
     replays = [f for f in report.findings if f.kind == "effect_replayed"]
-    assert replays and "(unkeyed, matched by kind+payload)" in replays[0].detail, str(report)
+    assert replays and "(unkeyed, matched by kind+payload)" in replays[0].detail, str(
+        report
+    )
     assert report.unkeyed_effects == 3
     assert "note: 3 unkeyed effect(s) compared by kind+payload" in str(report)
 
@@ -125,7 +130,9 @@ def test_unkeyed_resume_safe_agent_passes_with_note():
             self.ctx, self.store = ctx, store
 
         def step(self, item):
-            if ("email", item) in [(e.kind, e.payload) for e in self.ctx.effects.effects]:
+            if ("email", item) in [
+                (e.kind, e.payload) for e in self.ctx.effects.effects
+            ]:
                 return
             self.ctx.effect("email", item)
 
@@ -163,7 +170,10 @@ def test_state_lost_when_subject_stops_reading_after_lost_checkpoint():
 
     def factory(ctx):
         store = stores.get(ctx)
-        if ctx.run_id not in ("run", "run-baseline-2"):  # simulate: checkpoint lost in the crash
+        if ctx.run_id not in (
+            "run",
+            "run-baseline-2",
+        ):  # simulate: checkpoint lost in the crash
             store.data["done"] = []
             store.data["exhausted"] = True
         return Agent(ctx, store)
@@ -312,7 +322,9 @@ def test_except_exception_cannot_swallow_injected_crash():
     stores = Stores()
     report = conform(lambda ctx: CatchAllAgent(ctx, stores.get(ctx)), ["a", "b"])
     assert report.passed, str(report)
-    assert issubclass(InjectedCrash, BaseException) and not issubclass(InjectedCrash, Exception)
+    assert issubclass(InjectedCrash, BaseException) and not issubclass(
+        InjectedCrash, Exception
+    )
 
 
 def test_except_baseexception_reports_crash_swallowed():
@@ -385,12 +397,16 @@ def test_second_crash_flagged_only_with_max_crashes_2():
     assert single.passed, str(single)
     double = conform(factory(), ["a", "b", "c"], max_crashes=2)
     replays = [f for f in double.findings if f.kind == "effect_replayed"]
-    assert replays and all("resume crash after #" in f.crash_point for f in replays), str(double)
+    assert replays and all("resume crash after #" in f.crash_point for f in replays), (
+        str(double)
+    )
 
 
 def test_good_agent_passes_double_crash():
     stores = Stores()
-    report = conform(lambda ctx: GoodAgent(ctx, stores.get(ctx)), ["a", "b", "c"], max_crashes=2)
+    report = conform(
+        lambda ctx: GoodAgent(ctx, stores.get(ctx)), ["a", "b", "c"], max_crashes=2
+    )
     assert report.passed, str(report)
     assert report.crash_points > 6
 
@@ -406,7 +422,10 @@ def test_resume_crashed_when_third_run_raises():
                 raise ValueError("corrupt checkpoint")
 
     report = conform(lambda ctx: Agent(ctx, stores.get(ctx)), ["a", "b"], max_crashes=2)
-    assert any(f.kind == "resume_crashed" and "corrupt checkpoint" in f.detail for f in report.findings), str(report)
+    assert any(
+        f.kind == "resume_crashed" and "corrupt checkpoint" in f.detail
+        for f in report.findings
+    ), str(report)
 
 
 class AsyncGoodAgent(GoodAgent):
@@ -446,7 +465,9 @@ def test_uuid_keyed_agent_reports_only_nondeterministic_baseline():
             self.ctx.effect("e", item, key=str(uuid.uuid4()))
 
     report = conform(lambda ctx: Agent(ctx), ["a", "b"])
-    assert [f.kind for f in report.findings] == ["nondeterministic_baseline"], str(report)
+    assert [f.kind for f in report.findings] == ["nondeterministic_baseline"], str(
+        report
+    )
     assert "crash results would be noise" in report.findings[0].detail
 
 
@@ -464,7 +485,9 @@ def test_nondeterministic_state_is_reported():
             return len(calls)
 
     report = conform(lambda ctx: Agent(ctx), ["a"])
-    assert [f.kind for f in report.findings] == ["nondeterministic_baseline"], str(report)
+    assert [f.kind for f in report.findings] == ["nondeterministic_baseline"], str(
+        report
+    )
 
 
 def test_prefix_keys_are_reported_separately():
@@ -512,6 +535,7 @@ def test_baseline_exception_raises_clear_error():
             raise ValueError("bad")
 
     import pytest
+
     with pytest.raises(RuntimeError, match="baseline") as ei:
         conform(lambda ctx: Agent(ctx), ["a"])
     assert isinstance(ei.value.__cause__, ValueError)
@@ -535,7 +559,11 @@ def test_lost_unkeyed_effect_flagged():
             return sorted(self.store.data["done"])
 
     report = conform(lambda ctx: Agent(ctx), ["a", "b"])
-    lost = [f for f in report.findings if f.kind == "effect_lost" and f.crash_point.startswith("before")]
+    lost = [
+        f
+        for f in report.findings
+        if f.kind == "effect_lost" and f.crash_point.startswith("before")
+    ]
     assert lost and "kind+payload" in lost[0].detail, str(report)
 
 
@@ -571,13 +599,16 @@ def test_empty_string_key_is_a_key():
 
 def test_max_crashes_2_first_crash_swallowed():
     from collections import Counter
+
     calls = Counter()
 
     class Agent:
         def __init__(self, ctx):
             self.ctx = ctx
             calls[ctx.run_id] += 1
-            self.swallow = calls[ctx.run_id] == 1  # only the first (crashing) run per scenario
+            self.swallow = (
+                calls[ctx.run_id] == 1
+            )  # only the first (crashing) run per scenario
 
         def step(self, item):
             try:
@@ -589,7 +620,9 @@ def test_max_crashes_2_first_crash_swallowed():
     report = conform(lambda ctx: Agent(ctx), ["a"], max_crashes=2, crash_before=False)
     swallowed = [f for f in report.findings if f.kind == "crash_swallowed"]
     assert swallowed, str(report)
-    assert swallowed[0].crash_point == "after #1"  # first-crash label, no resume-crash-after suffix
+    assert (
+        swallowed[0].crash_point == "after #1"
+    )  # first-crash label, no resume-crash-after suffix
 
 
 def test_zero_effects_note():
@@ -599,7 +632,10 @@ def test_zero_effects_note():
 
     report = conform(lambda ctx: Silent(), [])
     assert report.passed
-    assert "no effects observed: nothing was tested; route side effects through ctx.effect" in str(report)
+    assert (
+        "no effects observed: nothing was tested; route side effects through ctx.effect"
+        in str(report)
+    )
 
 
 class StateRaises:
@@ -622,7 +658,9 @@ def test_state_exception_reported_as_resume_crashed():
     bad = conform(lambda ctx: StateRaises(ctx, True), ["a", "b"])
     twin = conform(lambda ctx: StateRaises(ctx, False), ["a", "b"])
     crashed = [f for f in bad.findings if f.kind == "resume_crashed"]
-    assert crashed and all("state()" in f.detail and "ValueError" in f.detail for f in crashed)
+    assert crashed and all(
+        "state()" in f.detail and "ValueError" in f.detail for f in crashed
+    )
     assert bad.crash_points == twin.crash_points
     assert len(crashed) == bad.crash_points
 
@@ -641,6 +679,7 @@ def test_state_exception_in_baseline_is_runtime_error():
 
 def test_async_state_runs_on_step_loop():
     import asyncio
+
     seen = []
 
     class A:
@@ -765,6 +804,7 @@ def test_state_raising_on_third_run_names_state():
 
 # ---- round 4: plain-words input errors ----
 import pytest as _pt  # noqa: E402 - round-4 tests keep their imports beside them
+
 from crashresume import conform as _conform  # noqa: E402
 
 

@@ -1,4 +1,5 @@
 """crashresume CLI: a self-test demo that exercises good and bad agents."""
+
 from __future__ import annotations
 
 import argparse
@@ -96,24 +97,38 @@ def _check(target: str, inputs_arg: str, max_crashes: int) -> int:
     import importlib
 
     if ":" not in target:
-        print("crashresume: target must look like module:factory, e.g. myagent:make_agent", file=sys.stderr)
+        print(
+            "crashresume: target must look like module:factory, e.g. myagent:make_agent",
+            file=sys.stderr,
+        )
         return 2
     modname, _, attr = target.partition(":")
     sys.path.insert(0, "")  # let users point at a module in the current folder
     try:
         factory = getattr(importlib.import_module(modname), attr)
     except ImportError as exc:
-        print(f"crashresume: could not import {modname!r} ({exc}). Run from the folder that holds it.", file=sys.stderr)
+        print(
+            f"crashresume: could not import {modname!r} ({exc}). Run from the folder that holds it.",
+            file=sys.stderr,
+        )
         return 2
     except AttributeError:
         print(f"crashresume: module {modname!r} has no name {attr!r}.", file=sys.stderr)
         return 2
-    except Exception as exc:  # the user's module failed while loading (SyntaxError, bad import, ...)
-        print(f"crashresume: importing {modname!r} failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+    except (
+        Exception
+    ) as exc:  # the user's module failed while loading (SyntaxError, bad import, ...)
+        print(
+            f"crashresume: importing {modname!r} failed: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
         return 2
     items = [i for i in inputs_arg.split(",") if i != ""]
     if not items:
-        print("crashresume: --inputs is empty: give at least one input, e.g. --inputs a,b,c", file=sys.stderr)
+        print(
+            "crashresume: --inputs is empty: give at least one input, e.g. --inputs a,b,c",
+            file=sys.stderr,
+        )
         return 2
     try:
         report = conform(factory, items, max_crashes=max_crashes)
@@ -124,20 +139,35 @@ def _check(target: str, inputs_arg: str, max_crashes: int) -> int:
     for kind in sorted({f.kind for f in report.findings}):
         print(f"  what to do ({kind}): {HINTS.get(kind, 'see the README')}")
     if report.passed:
-        print("ok: no crash-safety findings for these inputs (a pass is not a proof; see README limits).")
+        print(
+            "ok: no crash-safety findings for these inputs (a pass is not a proof; see README limits)."
+        )
     else:
-        print(f"needs attention: fix the findings above, then re-run: crashresume check {target} --inputs {inputs_arg}")
+        print(
+            f"needs attention: fix the findings above, then re-run: crashresume check {target} --inputs {inputs_arg}"
+        )
     return 0 if report.passed else 1
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="crashresume", description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(
+        prog="crashresume", description=__doc__.splitlines()[0]
+    )
     ap.add_argument("--version", action="version", version=f"crashresume {__version__}")
-    ap.add_argument("--selftest", action="store_true", help="run the built-in good/bad agent demo")
+    ap.add_argument(
+        "--selftest", action="store_true", help="run the built-in good/bad agent demo"
+    )
     sub = ap.add_subparsers(dest="cmd")
-    ck = sub.add_parser("check", help="crash-test your own agent: crashresume check module:factory --inputs a,b,c")
-    ck.add_argument("target", help="module:factory, where factory(ctx) returns your agent")
-    ck.add_argument("--inputs", required=True, help="comma-separated inputs sent to step()")
+    ck = sub.add_parser(
+        "check",
+        help="crash-test your own agent: crashresume check module:factory --inputs a,b,c",
+    )
+    ck.add_argument(
+        "target", help="module:factory, where factory(ctx) returns your agent"
+    )
+    ck.add_argument(
+        "--inputs", required=True, help="comma-separated inputs sent to step()"
+    )
     ck.add_argument("--max-crashes", type=int, choices=(1, 2), default=1)
     args = ap.parse_args(argv)
     if args.cmd == "check":
@@ -159,7 +189,9 @@ def main(argv: list[str] | None = None) -> int:
     replay = conform(lambda ctx: ReplayAgent(ctx, replay_stores.get(ctx)), inputs)
     print("ReplayAgent (re-fires effects on resume):")
     print(" ", replay)
-    ok &= not replay.passed and any(f.kind == "effect_replayed" for f in replay.findings)
+    ok &= not replay.passed and any(
+        f.kind == "effect_replayed" for f in replay.findings
+    )
 
     lost_stores = _Stores()
 

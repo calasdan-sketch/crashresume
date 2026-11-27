@@ -1,4 +1,5 @@
 """pytest integration: a ``conform`` fixture that asserts and returns a report."""
+
 from __future__ import annotations
 
 import pytest

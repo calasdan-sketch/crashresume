@@ -1,4 +1,5 @@
 """The pytest plugin ships a working fixture — exercise it from a real test run."""
+
 PLUGIN = """
 STORES = {}
 

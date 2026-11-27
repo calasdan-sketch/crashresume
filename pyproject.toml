@@ -51,3 +51,11 @@ where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+# E501: long strings/URLs are left alone; the formatter wraps code.
+ignore = ["E501"]

@@ -78,8 +78,10 @@ pip install crashresume
 ```python
 from crashresume import conform
 
-def make_agent(ctx):                 # called once per (re)start — model a fresh process
-    return MyAgent(ctx, store=DB)    # your persistence lives in DB
+
+def make_agent(ctx):  # called once per (re)start — model a fresh process
+    return MyAgent(ctx, store=DB)  # your persistence lives in DB
+
 
 report = conform(make_agent, inputs=["job-1", "job-2", "job-3"])
 assert report.passed, str(report)
@@ -106,7 +108,7 @@ class MyAgent:
         self.done.add(job)
         self.store.save("done", self.done)
 
-    def state(self):                     # opt-in state comparison
+    def state(self):  # opt-in state comparison
         return sorted(self.done)
 ```
 
@@ -123,9 +125,10 @@ Each crash point is an **independent scenario** — your factory is called from 
 ```python
 stores = {}
 
+
 def make_agent(ctx):
-    store = stores.setdefault(ctx.run_id, Store())   # fresh per scenario
-    return MyAgent(ctx, store)                        # durable within the scenario
+    store = stores.setdefault(ctx.run_id, Store())  # fresh per scenario
+    return MyAgent(ctx, store)  # durable within the scenario
 ```
 
 If your durable store is a real database, reset its fixture per scenario the same way.
