@@ -1,10 +1,48 @@
-# crashresume
+<!-- Image URLs are absolute on purpose: GitHub resolves relative paths, PyPI does not. -->
+![crashresume: Prove your agent survives a crash.](https://raw.githubusercontent.com/calasdan-sketch/crashresume/main/docs/brand/crashresume-banner.png)
 
-**Prove your agent survives a crash.** A conformance harness that kills and restarts a subject at every side-effect boundary, then checks the three invariants that decide whether a resume is safe:
+**crashresume kills and restarts your AI agent at every side-effect point, then checks it did not lose state or repeat a charge.**
 
-**Limits, up front:** this simulates crashes inside one Python process (it raises an exception at each `ctx.effect` call). It does not kill real processes, network calls or databases, and it only sees side effects you route through `ctx.effect`. It finds bugs; a pass is not a proof for your whole system.
+```bash
+pip install crashresume && crashresume --selftest
+```
 
-**Try it in 30 seconds:** `pip install crashresume`, then `crashresume --selftest` shows a good agent and two broken ones. To test your own agent without writing a test file: `crashresume check myagent:make_agent --inputs job-1,job-2,job-3` (exit code 0 = pass, 1 = findings with a plain "what to do" line each, 2 = bad setup).
+Needs Python 3.9 or newer. `--selftest` shows one good agent and two broken ones. To test your own agent, with no test file to write:
+
+```bash
+crashresume check myagent:make_agent --inputs job-1,job-2,job-3
+```
+
+Real output from a throwaway folder, for an agent that charges for each job but never checks what it already did (`myagent.py` is four lines: it calls `ctx.effect("charge", x, key="charge:" + x)` in `step`):
+
+```text
+$ crashresume check myagent:Agent --inputs job-1,job-2
+conformance: 4 crash point(s) tested, 4 finding(s)
+  [effect_replayed] crash after effect #1: key 'charge:job-1' issued more than once
+  [effect_replayed] crash after effect #2: key 'charge:job-1' issued more than once
+  [effect_replayed] crash after effect #2: key 'charge:job-2' issued more than once
+  [effect_replayed] crash before effect #2: key 'charge:job-1' issued more than once
+  what to do (effect_replayed): an effect fired twice after restart. Before doing the work, check ctx.effects.keys() for your key and skip if present.
+needs attention: fix the findings above, then re-run: crashresume check myagent:Agent --inputs job-1,job-2
+(exit code 1)
+```
+
+- **Crashes it at every side effect.** It runs your agent once as a baseline, then crashes it right after and right before each effect you record with `ctx.effect`, restarts it through your factory and compares.
+- **Checks three things.** State not lost (`state_lost`), no effect repeated (`effect_replayed`, e.g. a double charge) and the resumed run ends where a clean run does (`resume_diverged`).
+- **Tells you what to do.** Each finding kind comes with a plain "what to do" line. Exit code 0 = pass, 1 = findings, 2 = bad setup. Works from pytest too (a `conform` fixture is registered).
+
+[![CI](https://github.com/calasdan-sketch/crashresume/actions/workflows/ci.yml/badge.svg)](https://github.com/calasdan-sketch/crashresume/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/crashresume)](https://pypi.org/project/crashresume/)
+![License](https://img.shields.io/badge/license-MIT-blue)
+![Python](https://img.shields.io/badge/python-%3E%3D3.9-blue)
+
+---
+
+## Limits up front
+
+This simulates crashes inside one Python process (it raises an exception at each `ctx.effect` call). It does not kill real processes, network calls or databases, and it only sees side effects you route through `ctx.effect`. It finds bugs; a pass is not a proof for your whole system.
+
+## What it checks
 
 | Invariant | Meaning |
 |---|---|
@@ -103,10 +141,12 @@ def test_agent_is_crash_safe(conform):
 
 The fixture forwards extra keyword arguments to `crashresume.conform`, e.g. `conform(factory, inputs, max_crashes=2, crash_before=False)`.
 
-## CLI demo
+## Command line
 
 ```bash
 crashresume --selftest   # runs a conforming agent plus two broken ones and verifies the findings
+crashresume check module:factory --inputs a,b,c [--max-crashes 2]   # crash-test your own agent
+python -m crashresume --help                                         # same as the crashresume command
 ```
 
 ## Notes
@@ -122,4 +162,4 @@ crashresume --selftest   # runs a conforming agent plus two broken ones and veri
 
 ## License
 
-MIT-style: use it, ship it, no warranty.
+MIT: see [LICENSE](LICENSE).

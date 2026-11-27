@@ -117,6 +117,10 @@ def _check(target: str, inputs_arg: str, max_crashes: int) -> int:
     print(report)
     for kind in sorted({f.kind for f in report.findings}):
         print(f"  what to do ({kind}): {HINTS.get(kind, 'see the README')}")
+    if report.passed:
+        print("ok: no crash-safety findings for these inputs (a pass is not a proof; see README limits).")
+    else:
+        print(f"needs attention: fix the findings above, then re-run: crashresume check {target} --inputs {inputs_arg}")
     return 0 if report.passed else 1
 
 

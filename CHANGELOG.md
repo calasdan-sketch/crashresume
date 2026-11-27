@@ -5,6 +5,8 @@
 Changes since 0.1.1, the version on PyPI.
 
 ### Added
+- `python -m crashresume`; `check` ends with one verdict line (`ok: ...` or `needs attention: ... re-run: ...`).
+- Branded README with banner and a real transcript; project URLs, classifiers and `license-files` in the package metadata.
 - `crashresume check module:factory --inputs a,b,c`: crash-test your own agent from the command line, with a "what to do" line per finding kind. Exit codes 0 pass, 1 findings, 2 bad setup.
 - Plain-words errors: string `inputs`, non-callable factory, subject without `step()`; note when `inputs` is empty.
 - `crash_before=True` (default): also crash right before each effect is recorded.

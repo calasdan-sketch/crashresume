@@ -53,3 +53,12 @@ def test_check_bad_target(capsys):
 def test_check_bad_syntax(capsys):
     assert main(["check", "nocolon", "--inputs", "a"]) == 2
     assert "module:factory" in capsys.readouterr().err
+
+
+def test_check_prints_one_line_verdict(tmp_path, monkeypatch, capsys):
+    _mod(tmp_path, monkeypatch, GOOD)
+    main(["check", "myagent:Agent", "--inputs", "a,b"])
+    assert "ok: no crash-safety findings" in capsys.readouterr().out
+    _mod(tmp_path, monkeypatch, BAD)
+    main(["check", "myagent:Agent", "--inputs", "a,b"])
+    assert "needs attention: fix the findings above, then re-run: crashresume check myagent:Agent" in capsys.readouterr().out
