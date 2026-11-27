@@ -2,6 +2,10 @@
 
 **Prove your agent survives a crash.** A conformance harness that kills and restarts a subject at every side-effect boundary, then checks the three invariants that decide whether a resume is safe:
 
+**Limits, up front:** this simulates crashes inside one Python process (it raises an exception at each `ctx.effect` call). It does not kill real processes, network calls or databases, and it only sees side effects you route through `ctx.effect`. It finds bugs; a pass is not a proof for your whole system.
+
+**Try it in 30 seconds:** `pip install crashresume`, then `crashresume --selftest` shows a good agent and two broken ones. To test your own agent without writing a test file: `crashresume check myagent:make_agent --inputs job-1,job-2,job-3` (exit code 0 = pass, 1 = findings with a plain "what to do" line each, 2 = bad setup).
+
 | Invariant | Meaning |
 |---|---|
 | `state_lost` | after restart, persisted state is gone while the baseline had state |

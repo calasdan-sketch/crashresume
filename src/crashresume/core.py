@@ -181,6 +181,9 @@ def _run(factory: Callable[[Context], Any], inputs: Sequence[Any], ctx: Context,
     subjects on the same event loop as step(). A state() failure is raised as
     ``_StateError`` so callers can tell it from a step failure."""
     agent = factory(ctx)
+    if not callable(getattr(agent, "step", None)):
+        raise RuntimeError("the object your factory returned has no step(input) method;"
+                           " crashresume drives your agent by calling step() once per input")
 
     async def steps(pending: Any, rest: Sequence[Any]) -> Any:
         if pending is not None:
@@ -313,6 +316,12 @@ def conform(
     """
     if max_crashes not in (1, 2):
         raise ValueError("max_crashes must be 1 or 2")
+    if not callable(factory):
+        raise TypeError("factory must be a function (or class) that takes ctx and returns your"
+                        " agent, e.g. conform(lambda ctx: MyAgent(ctx), inputs=[...])")
+    if isinstance(inputs, (str, bytes)):
+        raise TypeError("inputs must be a list of items, e.g. inputs=['job-1', 'job-2']; a plain"
+                        " string would be split into single characters")
     inputs = list(inputs)
 
     def baseline(rid: str, log: EffectLog) -> Any:
@@ -350,6 +359,8 @@ def conform(
     if crash_before:
         points += [(k, True) for k in range(1, n + 1)]
     report = ConformanceReport(crash_points=len(points), unkeyed_effects=sum(base_unkeyed.values()))
+    if not inputs:
+        report.notes.append("inputs is empty: nothing was sent to your agent")
     if n == 0:
         report.notes.append("no effects observed: nothing was tested; route side effects through ctx.effect")
 

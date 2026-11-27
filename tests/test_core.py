@@ -761,3 +761,40 @@ def test_state_raising_on_third_run_names_state():
 
     report = conform(lambda ctx: A(ctx, True), ["a", "b"], max_crashes=2)
     assert any("state()" in f.detail for f in report.findings)
+
+
+# ---- round 4: plain-words input errors ----
+import pytest as _pt
+from crashresume import conform as _conform
+
+
+class _Ok:
+    def __init__(self, ctx):
+        self.ctx = ctx
+
+    def step(self, x):
+        self.ctx.effect("e", x, key=x)
+
+
+def test_string_inputs_rejected_with_hint():
+    with _pt.raises(TypeError, match=r"inputs must be a list"):
+        _conform(_Ok, "abc")
+
+
+def test_non_callable_factory_rejected():
+    with _pt.raises(TypeError, match="factory must be a function"):
+        _conform(_Ok(None), ["a"])
+
+
+def test_subject_without_step_is_plain_error():
+    class NoStep:
+        def __init__(self, ctx):
+            pass
+
+    with _pt.raises(RuntimeError, match="no step"):
+        _conform(NoStep, ["a"])
+
+
+def test_empty_inputs_note():
+    r = _conform(_Ok, [])
+    assert r.passed and any("inputs is empty" in n for n in r.notes)

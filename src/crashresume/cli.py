@@ -80,11 +80,58 @@ class LostAgent:
         return {"done": list(self.store.data.get("done", []))}
 
 
+HINTS = {
+    "effect_replayed": "an effect fired twice after restart. Before doing the work, check ctx.effects.keys() for your key and skip if present.",
+    "effect_lost": "an effect that should happen never happened after restart. Make sure the resume still performs every step.",
+    "effect_changed": "the same key was re-issued with different content. Keep payloads deterministic.",
+    "state_lost": "your saved state was empty after restart. Save progress to durable storage after each step.",
+    "resume_diverged": "the resumed run ended in a different state than a clean run. Check what you persist and reload.",
+    "crash_swallowed": "your code caught the injected crash. Do not use 'except BaseException' around effects.",
+    "resume_crashed": "your agent raised an error during crash or resume. Fix that error first.",
+    "nondeterministic_baseline": "two clean runs differed. Remove uuid/clock randomness from keys and state.",
+}
+
+
+def _check(target: str, inputs_arg: str, max_crashes: int) -> int:
+    import importlib
+
+    if ":" not in target:
+        print("crashresume: target must look like module:factory, e.g. myagent:make_agent", file=sys.stderr)
+        return 2
+    modname, _, attr = target.partition(":")
+    sys.path.insert(0, "")  # let users point at a module in the current folder
+    try:
+        factory = getattr(importlib.import_module(modname), attr)
+    except ImportError as exc:
+        print(f"crashresume: could not import {modname!r} ({exc}). Run from the folder that holds it.", file=sys.stderr)
+        return 2
+    except AttributeError:
+        print(f"crashresume: module {modname!r} has no name {attr!r}.", file=sys.stderr)
+        return 2
+    items = [i for i in inputs_arg.split(",") if i != ""]
+    try:
+        report = conform(factory, items, max_crashes=max_crashes)
+    except (TypeError, RuntimeError, ValueError) as exc:
+        print(f"crashresume: {exc}", file=sys.stderr)
+        return 2
+    print(report)
+    for kind in sorted({f.kind for f in report.findings}):
+        print(f"  what to do ({kind}): {HINTS.get(kind, 'see the README')}")
+    return 0 if report.passed else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="crashresume", description=__doc__.splitlines()[0])
     ap.add_argument("--version", action="version", version=f"crashresume {__version__}")
     ap.add_argument("--selftest", action="store_true", help="run the built-in good/bad agent demo")
+    sub = ap.add_subparsers(dest="cmd")
+    ck = sub.add_parser("check", help="crash-test your own agent: crashresume check module:factory --inputs a,b,c")
+    ck.add_argument("target", help="module:factory, where factory(ctx) returns your agent")
+    ck.add_argument("--inputs", required=True, help="comma-separated inputs sent to step()")
+    ck.add_argument("--max-crashes", type=int, choices=(1, 2), default=1)
     args = ap.parse_args(argv)
+    if args.cmd == "check":
+        return _check(args.target, args.inputs, args.max_crashes)
     if not args.selftest:
         ap.print_help()
         return 0

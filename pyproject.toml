@@ -9,7 +9,7 @@ description = "Conformance harness that proves an agent survives crash/restart w
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
-authors = [{ name = "calasdan-sketch" }]
+authors = [{ name = "Calas Automations Inc.", email = "calasdan-sketch@users.noreply.github.com" }]
 keywords = ["agents", "conformance", "crash", "resume", "idempotency", "pytest", "recovery"]
 classifiers = [
     "Programming Language :: Python :: 3",

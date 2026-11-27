@@ -1,0 +1,55 @@
+import sys, textwrap
+from crashresume.cli import main
+
+
+def _mod(tmp_path, monkeypatch, body):
+    (tmp_path / "myagent.py").write_text(textwrap.dedent(body))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    sys.modules.pop("myagent", None)
+
+
+GOOD = """
+    STORES = {}
+    class Agent:
+        def __init__(self, ctx):
+            self.ctx = ctx
+            self.done = STORES.setdefault(ctx.run_id, set())
+        def step(self, x):
+            if x in self.done or ("c:" + x) in ctx_keys(self.ctx):
+                self.done.add(x); return
+            self.ctx.effect("c", x, key="c:" + x)
+            self.done.add(x)
+        def state(self):
+            return sorted(self.done)
+    def ctx_keys(ctx):
+        return ctx.effects.keys()
+"""
+BAD = """
+    class Agent:
+        def __init__(self, ctx):
+            self.ctx = ctx
+        def step(self, x):
+            self.ctx.effect("c", x, key="c:" + x)
+"""
+
+
+def test_check_pass(tmp_path, monkeypatch, capsys):
+    _mod(tmp_path, monkeypatch, GOOD)
+    assert main(["check", "myagent:Agent", "--inputs", "a,b"]) == 0
+    assert "PASS" in capsys.readouterr().out
+
+
+def test_check_fail_explains(tmp_path, monkeypatch, capsys):
+    _mod(tmp_path, monkeypatch, BAD)
+    assert main(["check", "myagent:Agent", "--inputs", "a,b"]) == 1
+    assert "twice" in capsys.readouterr().out
+
+
+def test_check_bad_target(capsys):
+    assert main(["check", "nope_mod:Agent", "--inputs", "a"]) == 2
+    assert "could not import" in capsys.readouterr().err
+
+
+def test_check_bad_syntax(capsys):
+    assert main(["check", "nocolon", "--inputs", "a"]) == 2
+    assert "module:factory" in capsys.readouterr().err

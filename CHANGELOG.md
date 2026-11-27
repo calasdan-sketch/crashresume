@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 - 2026-11-27
 
-Changes since 0.1.0 (version not bumped here).
+Changes since 0.1.1, the version on PyPI.
 
 ### Added
+- `crashresume check module:factory --inputs a,b,c`: crash-test your own agent from the command line, with a "what to do" line per finding kind. Exit codes 0 pass, 1 findings, 2 bad setup.
+- Plain-words errors: string `inputs`, non-callable factory, subject without `step()`; note when `inputs` is empty.
 - `crash_before=True` (default): also crash right before each effect is recorded.
 - `max_crashes=2`: opt-in double-crash scenarios (O(N^2)); the resume is crashed after each of its effects, then a third clean run is checked.
 - `async def` support for subjects' `step()` and `state()`.
