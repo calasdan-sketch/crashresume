@@ -108,7 +108,13 @@ def _check(target: str, inputs_arg: str, max_crashes: int) -> int:
     except AttributeError:
         print(f"crashresume: module {modname!r} has no name {attr!r}.", file=sys.stderr)
         return 2
+    except Exception as exc:  # the user's module failed while loading (SyntaxError, bad import, ...)
+        print(f"crashresume: importing {modname!r} failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
     items = [i for i in inputs_arg.split(",") if i != ""]
+    if not items:
+        print("crashresume: --inputs is empty: give at least one input, e.g. --inputs a,b,c", file=sys.stderr)
+        return 2
     try:
         report = conform(factory, items, max_crashes=max_crashes)
     except (TypeError, RuntimeError, ValueError) as exc:

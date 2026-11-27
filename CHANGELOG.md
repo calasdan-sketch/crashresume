@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3 - 2026-11-27
+
+### Fixed
+- `crashresume check` with a module that fails while loading (SyntaxError, a bad import inside it, an exception at import) now prints one plain line and exits 2 instead of a traceback.
+- `crashresume check --inputs ""` (no inputs) now exits 2 with a message. Before, it exited 0 with "ok: no crash-safety findings" although nothing had been tested.
+
 ## 0.1.2 - 2026-11-27
 
 Changes since 0.1.1, the version on PyPI.
