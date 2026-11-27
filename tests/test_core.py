@@ -764,8 +764,8 @@ def test_state_raising_on_third_run_names_state():
 
 
 # ---- round 4: plain-words input errors ----
-import pytest as _pt
-from crashresume import conform as _conform
+import pytest as _pt  # noqa: E402 - round-4 tests keep their imports beside them
+from crashresume import conform as _conform  # noqa: E402
 
 
 class _Ok:

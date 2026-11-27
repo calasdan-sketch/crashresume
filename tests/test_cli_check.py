@@ -1,4 +1,5 @@
-import sys, textwrap
+import sys
+import textwrap
 from crashresume.cli import main
 
 

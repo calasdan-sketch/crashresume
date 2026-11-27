@@ -6,7 +6,7 @@ import sys
 from typing import Any, Dict
 
 from . import __version__
-from .core import Context, InjectedCrash, conform
+from .core import Context, conform
 
 
 class _Store:
